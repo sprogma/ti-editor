@@ -56,7 +56,6 @@ typedef enum {
 
 STRUCT (NetworkRequestInfo) {
     RequestInfoType request_type;
-    Guid request_guid;
     union {
         ReferenceRange data;
         RequestAnchor anchor;
@@ -67,7 +66,8 @@ STRUCT (NetworkRequestInfo) {
 CONTROL_STREAM REQUEST (RequestStartTask) { // TODO: move to new stream if size is big
     RequestHeader;
     Guid guid;
-
+    
+    Guid task_guid; // to be idempotent
     NetworkNode node;
     u32 requests_count;
     NetworkRequestInfo requests[]; // TODO: pack data, instead of union

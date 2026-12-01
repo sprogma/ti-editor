@@ -117,6 +117,7 @@ extern struct NetworkContext {
     struct GuidTaskKey {
         Guid key;
         u64 tasks_len;
+        RequestStartTask *request; // need to be freed
         TaskId *tasks;
     } *task_events;
     rwlock task_lock;

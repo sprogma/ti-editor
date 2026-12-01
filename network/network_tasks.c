@@ -165,7 +165,7 @@ void network_local_run(TaskId *dest, const RequestInfo *info, i64 info_count) {
     }
 }
 
-void network_send_run(NetworkNode node, TaskId *dest, const RequestInfo *info, i64 info_count, Guid *guid) {
+void network_send_run(NetworkNode node, TaskId *dest, const RequestInfo *info, i64 info_count, Guid *guid, Guid *task_guid) {
 
     u64 total_arg_sizes = 0;
     for (i64 i = 0; i < info_count; ++i) {
@@ -180,6 +180,7 @@ void network_send_run(NetworkNode node, TaskId *dest, const RequestInfo *info, i
     RequestStartTask *req = malloc(req_size);
     req->request_type = START_TASK;
     req->guid = *guid;
+    req->task_guid = task_guid;
     req->node = node;
     req->requests_count = info_count;
 
@@ -187,7 +188,6 @@ void network_send_run(NetworkNode node, TaskId *dest, const RequestInfo *info, i
     byte *data_base = send_body + total_info_sizes;
     new_info = send_data;
     for (i64 i = 0; i < info_count; ++i) {
-        new_bytes(&new_info[i].request_guid, sizeof(new_info[i].request_guid));
         new_info[i].request_type = info[i].request_type;
         switch (info[i].request_type) {
             case RequestInfoType_Stat: {
@@ -217,22 +217,22 @@ void network_send_run(NetworkNode node, TaskId *dest, const RequestInfo *info, i
     rwl_write(&ctx.task_lock);
     struct GuidTaskKey v = {
         .guid = req->guid,
+        .request = req,
         .tasks = new_tasks,
         .tasks_len = info_count,
     };
     hmputs(ctx.task_events, data);
     rwl_unwrite(&ctx.task_lock);
-
-    free(req);
 }
 
 void network_run(NetworkNode node, TaskId *dest, const RequestInfo *info, i64 info_count) {
     if (node == ctx.self_id) {
         network_local_run(dest, info, info_count);
     } else {
-        Guid guid;
+        Guid guid, task_guid;
         random_bytes(&guid, sizeof(guid));
-        network_send_run(node, dest, info, info_count, guid);
+        random_bytes(&task_guid, sizeof(task_guid));
+        network_send_run(node, dest, info, info_count, guid, task_guid);
         has_or_remember_guid(guid);
     }
 }
