@@ -56,7 +56,7 @@ void request_operation(OperationId op_id) {
 
     Guid guid;
     random_bytes(&guid, sizeof(guid));
-    set_guid_as_central(guid);
+    has_or_remember_guid(guid);
     send_request_operation(op_id, guid.value);
 }
 
@@ -124,7 +124,7 @@ void send_request_operation(OperationId op_id, byte guid[16]) {
             if (control == NULL) {
                 continue;
             }
-            if (channel_send(control, &req, sizeof(req), false) == 0) {
+            if (channel_send(control, (byte *)&req, sizeof(req), false) == 0) {
                 send_peers++;
             }
         }

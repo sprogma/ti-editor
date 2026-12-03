@@ -21,7 +21,7 @@ STRUCT (FiberInfo) {
     void *rsp;
     _Atomic u64 pending_cancellation;
     void *stack_base;
-    void *stack_size;
+    u64 stack_size;
 };
 
 typedef enum : u64 {

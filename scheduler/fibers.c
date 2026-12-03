@@ -62,7 +62,7 @@ i32 fiber_init(FiberInfo *fib, void *stack_mem, size_t stack_size, TaskFunction 
         fib->stack_size = 0;
     }
 
-    if (stack_base == NULL || fib->stack_size == 0) {
+    if (fib->stack_base == NULL || fib->stack_size == 0) {
         return 1;
     }
 

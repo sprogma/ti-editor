@@ -6,24 +6,45 @@
 _Thread_local WorkerContext tls_worker;
 
 #define GEN_MASK 0xFFFFFFFFull
-#define GEN(x) ((x) & GEN_MASK)
+#define GEN(x) ((x).id & GEN_MASK)
+#define CELL(x) ((x).id >> 32)
+
+static inline TaskId task_id_make(u32 network_node, u32 cell, u32 gen) {
+    return (TaskId){ .node = network_node, .id = (((u64)cell) << 32) | gen };
+}
+static inline bool is_runnable(TaskStateType state) {
+    return state == TaskStateType_RunningLocal;
+}
 
 STRUCT (Task) {
-    FiberInfo *fiber;
-    i64 priority;
-
     _Atomic TaskStateType state;
     void *result;
-
-    WaitMode wait_mode;
-    TaskId *wait_array;
-    u64 wait_count;
 
     // telemetry
     _Atomic Time t_start_time;
     _Atomic Time t_last_event_time; // last 'start running' or 'start waiting' time
     _Atomic Time t_execution_self;
     _Atomic Time t_execution_wait;
+
+    union {
+        struct {
+            FiberInfo *fiber;
+            i64 priority;
+
+            WaitMode wait_mode;
+            TaskId *wait_array;
+            u64 wait_count;
+        } local;
+        struct {
+            TaskId ref_id;
+            // TODO: debatch request and send it one by one
+            //       storing payload here, so no malloc needed.
+            // Time last_sent_time;
+            // u64 retry_count;
+            // void *req_payload;
+            // u64 req_size;
+        } remote;
+    };
 };
 
 typedef union {
@@ -103,16 +124,18 @@ static TaskId alloc_task(i64 priority) {
     }
     ctx.free_head = ctx.tasks[cell].next_free;
     assert(ctx.free_head < ctx.tasks_alloc);
-    u64 gen = (u32)ctx.generations[cell];
+    u64 gen = ctx.generations[cell];
+    assert(gen == (u32)gen);
 
     rwl_unwrite(&ctx.lock);
 
-    return ((u64)cell << 32) | gen;
+    return task_id_make(network_get_self(), cell, gen);
 }
 
 static void free_task(TaskId id) {
+    printf("Task %lld:%lld was deallocated\n", id.node, id.id);
     rwl_write(&ctx.lock);
-    u64 cell = (u64)id >> 32ull;
+    i64 cell = CELL(id);
     assert(cell < ctx.tasks_alloc);
     assert(GEN(id) == ctx.generations[cell]);
     ctx.generations[cell]++;
@@ -137,30 +160,6 @@ static void enqueue_task(TaskId id) {
     rwl_unwrite(&ctx.lock);
 }
 
-TaskId register_remote_task(void) {
-    TaskId id = alloc_task(priority);
-
-    rwl_read(&ctx.lock);
-
-    Time now = get_time();
-
-    Task *task = &ctx.tasks[id >> 32].task;
-    *task = (Task) {
-        .fiber = NULL,
-        .priority = -1,
-        .t_start_time = now,
-        .t_last_event_time = now,
-        .t_execution_self = 0,
-        .t_execution_wait = 0,
-    };
-
-    rwl_unread(&ctx.lock);
-
-    printf("Task %lld was registrated\n", id);
-
-    return id;
-}
-
 TaskId start_local_task(TaskFunction fn, void *arg, i64 priority) {
     TaskId id = alloc_task(priority);
 
@@ -168,25 +167,36 @@ TaskId start_local_task(TaskFunction fn, void *arg, i64 priority) {
 
     Time now = get_time();
 
-    Task *task = &ctx.tasks[id >> 32].task;
+    Task *task = &ctx.tasks[CELL(id)].task;
     *task = (Task) {
-        .fiber = malloc(sizeof(*task->fiber)),
-        .priority = priority,
         .state = TaskStateType_RunningLocal,
         .result = NULL,
         .t_start_time = now,
         .t_last_event_time = now,
         .t_execution_self = 0,
         .t_execution_wait = 0,
+        .local = {
+            .fiber = malloc(sizeof(*task->local.fiber)),
+            .priority = priority,
+            .wait_mode = WaitMode_None,
+        }
     };
-    i32 res = fiber_init(task->fiber, NULL, 0, fn, arg);
+    i32 res = fiber_init(task->
+    local.fiber, NULL, 0, fn, arg);
     assert(res == 0);
 
     rwl_unread(&ctx.lock);
 
     enqueue_task(id);
-    printf("Task %lld was started\n", id);
+    printf("Task %lld:%lld was started\n", id.node, id.id);
 
+    return id;
+}
+
+TaskId start_remote_task(NetworkNode node) {
+    TaskId id = alloc_task(priority);
+
+    printf("Task %lld:%lld is pending from node %lld\n", id.node, id.id, node);
     return id;
 }
 
@@ -195,9 +205,10 @@ void stop_local_task(TaskId id, u64 code) {
 
     rwl_read(&ctx.lock);
 
-    if (ctx.generations[id >> 32] == GEN(id)) {
-        Task *task = &ctx.tasks[id >> 32].task;
-        atomic_store_explicit(&task->fiber->pending_cancellation, code, memory_order_relaxed);
+    i64 cell = CELL(id);
+    if (ctx.generations[cell] == GEN(id)) {
+        Task *task = &ctx.tasks[cell].task;
+        atomic_store_explicit(&task->local.fiber->pending_cancellation, code, memory_order_relaxed);
     }
 
     rwl_unread(&ctx.lock);
@@ -218,19 +229,20 @@ static void scheduler_next_fiber(TaskId *out_id, FiberInfo **out_fib) {
         id = ctx.queue[pos];
         ctx.queue[pos] = InvalidTaskId;
 
-        assert(ctx.generations[id >> 32] == GEN(id));
+        i64 cell = CELL(id);
+        assert(ctx.generations[cell] == GEN(id));
 
-        fib = ctx.tasks[id >> 32].task.fiber;
+        fib = ctx.tasks[cell].task.fiber;
 
         Time now = get_time();
-        Time prev_event = atomic_exchange_explicit(&ctx.tasks[id >> 32].task.t_last_event_time, now, memory_order_relaxed);
-        atomic_fetch_add_explicit(&ctx.tasks[id >> 32].task.t_execution_wait, now - prev_event, memory_order_relaxed);
+        Time prev_event = atomic_exchange_explicit(&ctx.tasks[cell].task.t_last_event_time, now, memory_order_relaxed);
+        atomic_fetch_add_explicit(&ctx.tasks[cell].task.t_execution_wait, now - prev_event, memory_order_relaxed);
     }
 
     rwl_unwrite(&ctx.lock);
 
-    if (id != InvalidTaskId) {
-        printf("task %lld was scheduled\n", id);
+    if (IsValidTask(id)) {
+        printf("task %lld:%lld was scheduled\n", id.node, id.id);
     }
 
     *out_fib = fib;
@@ -238,9 +250,9 @@ static void scheduler_next_fiber(TaskId *out_id, FiberInfo **out_fib) {
 }
 
 static void init_next_task(TaskId id, FiberInfo *next) {
-    assert(id != InvalidTaskId);
+    assert(IsValidTask(id));
     assert(next != NULL);
-    assert(tls_worker.current_id == InvalidTaskId);
+    assert(!IsValidTask(tls_worker.current_id));
     tls_worker.wait_mode = WaitMode_None;
     tls_worker.current_id = id;
     tls_worker.current = next;
@@ -251,16 +263,16 @@ static void suspend_current_task() {
         enqueue_task(tls_worker.current_id);
     } else {
         TaskId id = tls_worker.current_id;
-        FiberInfo *fib = tls_worker.current;
+        // FiberInfo *fib = tls_worker.current;
 
         rwl_write(&ctx.lock);
 
-        assert(ctx.generations[id >> 32] == GEN(id)); // cannot suspend dead task
+        assert(ctx.generations[CELL(id)] == GEN(id)); // cannot suspend dead task
 
-        Task *task = &ctx.tasks[id >> 32].task;
-        task->wait_mode = tls_worker.wait_mode;
-        task->wait_array = tls_worker.wait_array;
-        task->wait_count = tls_worker.wait_count;
+        Task *task = &ctx.tasks[CELL(id)].task;
+        task->local.wait_mode = tls_worker.wait_mode;
+        task->local.wait_array = tls_worker.wait_array;
+        task->local.wait_count = tls_worker.wait_count;
 
         i64 pending_pos = ctx.pending_count++;
         ctx.pending[pending_pos] = id;
@@ -274,16 +286,17 @@ static void suspend_current_task() {
 
 void internal_fiber_on_return_c(void *res) {
     // fiber was finished
-    assert(tls_worker.current_id != InvalidTaskId);
+    assert(IsValidTask(tls_worker.current_id));
 
-    printf("Task %lld was finished\n", tls_worker.current_id);
+    printf("Task %lld:%lld was finished\n", tls_worker.current_id.node, tls_worker.current_id.id);
 
-    rwl_read(&ctx.tasks_lock);
-    atomic_store_explicit(&ctx.tasks[tls_worker.current_id >> 32], TaskStateType_Finished, memory_order_release);
-    ctx.tasks[tls_worker.current_id >> 32].result = res;
-    ctx.tasks[tls_worker.current_id >> 32].fiber = NULL;
+    rwl_read(&ctx.lock);
+    i64 current_cell = CELL(tls_worker.current_id);
+    atomic_store_explicit(&ctx.tasks[current_cell].task.state, TaskStateType_Finished, memory_order_release);
+    ctx.tasks[current_cell].task.result = res;
+    ctx.tasks[current_cell].task.fiber = NULL;
     tls_worker.finish_current = true;
-    rwl_unread(&ctx.tasks_lock);
+    rwl_unread(&ctx.lock);
 
     tls_worker.current_id = InvalidTaskId;
 
@@ -291,7 +304,7 @@ void internal_fiber_on_return_c(void *res) {
 }
 
 static void worker_loop(void) {
-    assert(tls_worker.current_id == InvalidTaskId);
+    assert(!IsValidTask(tls_worker.current_id));
     if (tls_worker.finish_current) {
         assert(tls_worker.current != NULL);
         fiber_deinit(tls_worker.current);
@@ -303,7 +316,7 @@ static void worker_loop(void) {
         FiberInfo *next;
         TaskId id;
         scheduler_next_fiber(&id, &next);
-        if (id != InvalidTaskId) {
+        if (IsValidTask(id)) {
             init_next_task(id, next);
             internal_fiber_resume(next->rsp);
         } else {
@@ -320,18 +333,19 @@ static void worker_loop(void) {
             i32 i = 0;
             while (i < ctx.pending_count) {
                 TaskId id = ctx.pending[i];
+                i64 cell = CELL(id);
 
                 // if task is ended
-                if (ctx.generations[id >> 32] != GEN(id)) {
+                if (ctx.generations[cell] != GEN(id)) {
                     ctx.pending[i] = ctx.pending[--ctx.pending_count];
                     continue;
                 }
 
-                Task *tsk = &ctx.tasks[id >> 32].task;
+                Task *tsk = &ctx.tasks[cell].task;
                 if (tsk->wait_mode == WaitMode_All){
                     while (tsk->wait_count > 0) {
                         TaskId dep = tsk->wait_array[0];
-                        if (ctx.generations[dep >> 32] != GEN(dep)) {
+                        if (ctx.generations[CELL(dep)] != GEN(dep)) {
                             tsk->wait_count--;
                             tsk->wait_array++;
                         } else {
@@ -391,7 +405,7 @@ API_METHOD u64 wait(TaskId *ids, u64 count) {
 
     rwl_read(&ctx.lock);
     for (u64 i = 0; i < count; ++i) {
-        if (ctx.generations[ids[i] >> 32] == GEN(ids[i])) {
+        if (ctx.generations[CELL(ids[i])] == GEN(ids[i])) {
             rwl_unread(&ctx.lock);
 
             tls_worker.wait_mode = WaitMode_All;
@@ -412,7 +426,7 @@ API_METHOD u64 wait(TaskId *ids, u64 count) {
         TaskId new_id;
         FiberInfo *new_fib;
         scheduler_next_fiber(&new_id, &new_fib);
-        if (new_id != InvalidTaskId) {
+        if (IsValidTask(new_id)) {
             init_next_task(new_id, new_fib);
             internal_fiber_swap(&cur_fib->rsp, new_fib->rsp);
             return atomic_load_explicit(&tls_worker.current->pending_cancellation, memory_order_relaxed);
@@ -426,21 +440,24 @@ API_METHOD u64 wait(TaskId *ids, u64 count) {
 }
 
 static void *local_task_get_result(TaskId id, i32 *is_ready) {
+    printf("Getting result for %lld:%lld\n", id.node, id.id);
+    i64 cell = CELL(id);
 
     rwl_read(&ctx.lock);
-    if (ctx.generations[id >> 32] != GEN(id)) {
-        printf("Task id is invalid\n");
+    if (ctx.generations[cell] != GEN(id)) {
+        printf("Task id %lld:%lld is invalid\n", id.node, id.id);
         panic();
     }
-    if (atomic_load_explicit(&ctx.tasks[id >> 32].state, memory_order_acquire) != TaskStateType_Finished) {
+    if (atomic_load_explicit(&ctx.tasks[cell].task.state, memory_order_acquire) != TaskStateType_Finished) {
         if (is_ready) *is_ready = 0;
         rwl_unread(&ctx.lock);
         return NULL;
     }
-    void *res = ctx.tasks[id >> 32].result;
+    *is_ready = 1;
+    void *res = ctx.tasks[cell].task.result;
     rwl_unread(&ctx.lock);
 
-    free_task(tls_worker.current_id);
+    free_task(id);
     return res;
 }
 

@@ -42,51 +42,35 @@ CONTROL_STREAM REQUEST (RequestShareStatistic) {
     PeerStat stat;
 };
 
-STRUCT (NetworkRequestStat) {
-    StatisticId type;
-    u64 args_size;
-    u64 args_offset;
-};
-
-typedef enum {
-    RequestInfoType_Data,
-    RequestInfoType_Anchor,
-    RequestInfoType_Stat,
-} RequestInfoType;
-
-STRUCT (NetworkRequestInfo) {
-    RequestInfoType request_type;
-    union {
-        ReferenceRange data;
-        RequestAnchor anchor;
-        NetworkRequestStat stat;
-    };
-};
-
-CONTROL_STREAM REQUEST (RequestStartTask) { // TODO: move to new stream if size is big
+REQUEST (RequestStartTask) { // TODO: move to new stream if size is big
     RequestHeader;
     Guid guid;
-    
-    Guid task_guid; // to be idempotent
-    NetworkNode node;
-    u32 requests_count;
-    NetworkRequestInfo requests[]; // TODO: pack data, instead of union
+
+    NetworkNode to_node;
+    NetworkNode from_node;
+
+    Guid task_guid; // exactly once
+    u32 info_count;
+    RequestInfo info[]; // TODO: pack data, instead of union
 };
 
 CONTROL_STREAM REQUEST (AnswerStartTask) {
     RequestHeader;
     Guid guid;
 
-    NetworkNode node;
+    NetworkNode to_node;
+
+    Guid task_guid; // exactly once
     u32 tasks_count;
     TaskId tasks[];
 };
 
-REQUEST (RequestGetTaskResult) {
+CONTROL_STREAM REQUEST (RequestGetTaskResult) {
     RequestHeader;
     Guid guid;
 
-    NetworkNode node;
+    NetworkNode from_node;
+    RequestInfoType result_type;
     TaskId task;
 };
 

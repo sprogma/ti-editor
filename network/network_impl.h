@@ -116,11 +116,26 @@ extern struct NetworkContext {
     // tasks
     struct GuidTaskKey {
         Guid key;
-        u64 tasks_len;
-        RequestStartTask *request; // need to be freed
-        TaskId *tasks;
+        void *value; // need to be freed
     } *task_events;
     rwlock task_lock;
+
+    struct TaskResult {
+        TaskId key;
+        void *value; // need to be freed
+    } *task_results;
+    rwlock task_results_lock;
+    struct TaskResultRequest {
+        // TODO: make timeout to free memory of broken tasks
+        TaskId key;
+        Time last_send_time;
+    } *task_result_requests;
+    rwlock task_result_requests_lock;
+    struct TaskResultAck {
+        // TODO: make timeout to free memory of broken tasks
+        TaskId key;
+    } *task_result_acks;
+    rwlock task_result_acks_lock;
 
 } network_ctx;
 
@@ -140,13 +155,16 @@ void fill_network_part(NetworkStat *stat, Peer *peer);
 
 Channel *get_control_channel(Peer *peer);
 Channel *get_control_channel_by_id(NetworkNode id);
-i32 channel_send(Channel *ch, const void *data, u32 len, bool finalizate);
+i32 channel_send(Channel *ch, const byte *data, u32 len, bool finalizate);
 Channel *open_channel(Peer *peer, bool is_framed);
 void build_operation(OperationTypeId tid, OperationId op_id, void *data, u64 data_size);
 Peer *get_peer(NetworkNode id);
 void on_incoming_message(Channel *ch, const byte *data, u32 len);
 void send_request_operation(OperationId op_id, byte guid[16]);
 void share_statistic_worker(void *arg);
+bool send_to_peer(Peer *peer, const byte *req, u64 req_size, bool use_control_stream);
+void send_to_node(NetworkNode node, const byte *req, u64 req_size, bool use_control_stream);
+void network_local_run(TaskId *dest, const RequestInfo *info, i64 info_count);
 
 bool has_or_remember_guid(Guid value);
 

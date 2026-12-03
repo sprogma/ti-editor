@@ -148,7 +148,7 @@ void share_statistic_worker(void *arg) {
             if (control == NULL) {
                 continue;
             }
-            channel_send(control, &req, sizeof(req), false);
+            channel_send(control, (byte *)&req, sizeof(req), false);
         }
 
         for (i64 i = 0; i < count; ++i) {

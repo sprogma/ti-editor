@@ -155,9 +155,14 @@ CORE_API void deserialize_operation(OperationTypeId type, OperationId op_id, byt
 
 // ---- requests ----------------------------------------------------------------
 
-typedef u64 TaskId;
-#define InvalidTaskId 0xFFFFFFFFFFFFFFFFull
+typedef u64 NetworkNode;
 
+STRUCT (TaskId) {
+    NetworkNode node;
+    u64 id;
+};
+#define IsValidTask(x) ((x).node != 0xFFFFFFFFFFFFFFFFull || (x).id != 0xFFFFFFFFFFFFFFFFull)
+#define InvalidTaskId ((TaskId){ .node = 0xFFFFFFFFFFFFFFFFull, .id = 0xFFFFFFFFFFFFFFFFull })
 
 STRUCT (RequestAnchor) {
     OperationId op;
@@ -168,7 +173,10 @@ STRUCT (RequestAnchor) {
 STRUCT (RequestStat) {
     StatisticId type;
     u64 args_size;
-    void *args;
+    union {
+        void *args_ptr;
+        i64 args_offset;
+    };
 };
 
 typedef enum {
@@ -220,8 +228,6 @@ STRUCT (TaskState) {
 CORE_API void task_state(TaskId id, TaskState *state);
 
 // ---- networking ----------------------------------------------------------------
-
-typedef u64 NetworkNode;
 
 STRUCT (NetworkStat) {
     // if field is "< 0" that means no data available

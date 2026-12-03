@@ -82,7 +82,7 @@ static void *local_request_completer(void *arg) {
             const IStatistic *stat = get_statistic_type(rq->stat.type);
             assert(stat);
 
-            return stat->calc(rq->stat.args, rq->stat.args_size);
+            return stat->calc(rq->stat.args_ptr, rq->stat.args_size);
         } break;
         default: {
             printf("Unknown request type\n");
@@ -90,70 +90,6 @@ static void *local_request_completer(void *arg) {
             // free(rq);
         } break;
     }
-}
-
-bool send_peer(Peer *peer, void *req, u64 req_size, bool use_control_stream) {
-    if (use_control_stream) {
-        Channel *control = get_control_channel(peer);
-        if (control == NULL) {
-            return false;
-        }
-        return channel_send(control, &req, req_size, false) == 0;
-    } else {
-        Channel *tmp_ch = open_channel(peer, true);
-        if (tmp_ch == NULL) {
-            return false;
-        }
-        return channel_send(tmp_ch, req, req_size, true) == 0;
-    }
-}
-
-void send_to_node(NetworkNode node, void *req, u64 req_size, bool use_control_stream) {
-    // find route to node
-    Peer **peers = NULL;
-    rwl_read(&ctx.peers_lock);
-    i64 count = hmlen(ctx.peers);
-    arrsetcap(peers, count);
-    for (i64 i = 0; i < count; ++i) {
-        Peer *p = ctx.peers[i].value;
-        if (ref_peer(p)) {
-            arrput(peers, p);
-        }
-    }
-    rwl_unread(&ctx.peers_lock);
-
-    count = arrlen(peers);
-    if (count == 0) {
-        printf("send_to_node failed: no peers\n");
-        return;
-    }
-
-    i64 found = -1;
-    for (i64 i = 0; i < count; ++i) {
-        if (peers[i]->id == node) {
-            found = i;
-        }
-    }
-
-    if (found != -1) {
-        send_peer(peers[found], req, req_size, use_control_stream);
-    } else {
-        i64 send_to = min(max(3, count / 3), count);
-        i64 sent = 0;
-        for (i64 i = 0; i < send_to; ++i) {
-            sent += send_peer(peers[i], req, req_size, use_control_stream);
-        }
-        if (sent == 0) {
-            // TODO: fallback
-            printf("send_to_node failed: peers send failed\n");
-            panic();
-        }
-    }
-
-    for (i64 i = 0; i < count; ++i) {
-        unref_peer(peers[i]);
-    }
-    arrfree(peers);
 }
 
 void network_local_run(TaskId *dest, const RequestInfo *info, i64 info_count) {
@@ -173,56 +109,35 @@ void network_send_run(NetworkNode node, TaskId *dest, const RequestInfo *info, i
             total_arg_sizes += info[i].stat.args_size;
         }
     }
-    NetworkRequestInfo *new_info;
-    u64 total_info_sizes = sizeof(*send_info) * info_count;
-    u64 req_size = sizeof(RequestStartTask) + total_info_sizes + total_arg_sizes;
 
+    u64 total_info_sizes = sizeof(*info) * info_count;
+    u64 req_size = sizeof(RequestStartTask) + total_info_sizes + total_arg_sizes;
     RequestStartTask *req = malloc(req_size);
     req->request_type = START_TASK;
     req->guid = *guid;
-    req->task_guid = task_guid;
-    req->node = node;
-    req->requests_count = info_count;
+    req->task_guid = *task_guid;
+    req->to_node = node;
+    req->from_node = ctx.self_id;
+    req->info_count = info_count;
 
     byte *send_body = (byte *)req + sizeof(*req);
     byte *data_base = send_body + total_info_sizes;
-    new_info = send_data;
+    memcpy(req->info, info, sizeof(*req->info) * info_count);
+
     for (i64 i = 0; i < info_count; ++i) {
-        new_info[i].request_type = info[i].request_type;
-        switch (info[i].request_type) {
-            case RequestInfoType_Stat: {
-                new_info[i].stat.type = info[i].stat.type;
-                new_info[i].stat.args_size = info[i].stat.args_size;
-                new_info[i].stat.args_offset = info[i].stat.args_size;
-                memcpy(data_base, info[i].stat.args, info[i].stat.args_size);
-                data_base += info[i].stat.args_size;
-            } break;
-            case RequestInfoType_Data: {
-                new_info[i].data = info[i].data;
-            } break;
-            case RequestInfoType_Anchor: {
-                new_info[i].anchor = info[i].anchor;
-            } break;
+        if (req->info[i].request_type == RequestInfoType_Stat) {
+            i64 size = req->info[i].stat.args_size;
+            memcpy(data_base, req->info[i].stat.args_ptr, size);
+            req->info[i].stat.args_offset = data_base - (byte *)req;
+            data_base += size;
         }
     }
 
-    send_to_node(node, &req, req_size, true);
-
-    TaskId *new_tasks = malloc(sizeof(*new_tasks) * info_count);
-    for (u64 i = 0; i < info_count; ++i) {
-        new_tasks[i] = register_remote_task();
-        dest[i] = new_tasks[i];
-    }
-
     rwl_write(&ctx.task_lock);
-    struct GuidTaskKey v = {
-        .guid = req->guid,
-        .request = req,
-        .tasks = new_tasks,
-        .tasks_len = info_count,
-    };
-    hmputs(ctx.task_events, data);
+    hmput(ctx.task_events, req->task_guid, req);
     rwl_unwrite(&ctx.task_lock);
+
+    send_to_node(node, (byte *)req, req_size, false);
 }
 
 void network_run(NetworkNode node, TaskId *dest, const RequestInfo *info, i64 info_count) {
@@ -230,15 +145,17 @@ void network_run(NetworkNode node, TaskId *dest, const RequestInfo *info, i64 in
         network_local_run(dest, info, info_count);
     } else {
         Guid guid, task_guid;
+
         random_bytes(&guid, sizeof(guid));
         random_bytes(&task_guid, sizeof(task_guid));
-        network_send_run(node, dest, info, info_count, guid, task_guid);
+
         has_or_remember_guid(guid);
+        network_send_run(node, dest, info, info_count, &guid, &task_guid);
     }
 }
 
 void network_stop(TaskId id, u64 cancel_code) {
-    if (is_local_task(id)) {
+    if (id.node == ctx.self_id) {
         stop_local_task(id, cancel_code);
     } else {
         printf("Network tasks are unsupported\n");
@@ -246,32 +163,78 @@ void network_stop(TaskId id, u64 cancel_code) {
     }
 }
 
+void send_request_remote_task_result(TaskId id, RequestInfoType type) {
+    RequestGetTaskResult req;
+    req.request_type = GET_TASK_RESULT;
+    random_bytes(&req.guid, sizeof(req.guid));
+    req.from_node = ctx.self_id;
+    req.result_type = type;
+    req.task = id;
+
+    send_to_node(req.task.node, (byte *)&req, sizeof(req), true);
+}
+
+void request_remote_task_result(TaskId id, RequestInfoType type) {
+    Time now = get_time();
+    bool will_request = false;
+
+    rwl_write(&ctx.task_result_requests_lock);
+    i64 pos = hmgeti(ctx.task_result_requests, id);
+    if (pos == -1) {
+        will_request = true;
+        hmputs(ctx.task_result_requests, ((struct TaskResultRequest){ .key = id, .last_send_time = now }));
+    } else {
+        Time last_send_time = ctx.task_result_requests[pos].last_send_time;
+        if (now - last_send_time > T_MS(50)) {
+            will_request = true;
+            ctx.task_result_requests[pos].last_send_time = now;
+        }
+    }
+    rwl_unwrite(&ctx.task_result_requests_lock);
+
+    if (will_request) {
+        send_request_remote_task_result(id, type);
+    }
+}
+
+void *get_remote_task_result(TaskId id, RequestInfoType type, i32 *is_ready) {
+    NetworkNode node = id.node;
+    rwl_write(&ctx.task_results_lock);
+    i64 res = hmgeti(ctx.task_results, id);
+    if (res == -1) {
+        rwl_unwrite(&ctx.task_results_lock);
+
+        request_remote_task_result(id, type);
+
+        *is_ready = false;
+        return NULL;
+    }
+    rwl_unwrite(&ctx.task_results_lock);
+}
+
 // is ready returns 1 if task was really finished. owerwice res == NULL/0
 // signed distance
 i64 task_get_anchor(TaskId id, i32 *is_ready) {
-    if (is_local_task(id)) {
+    if (id.node == ctx.self_id) {
         return local_task_get_anchor(id, is_ready);
     } else {
-        printf("Network tasks are unsupported\n");
-        panic();
+        return (i64)get_remote_task_result(id, RequestInfoType_Anchor, is_ready);
     }
 }
 // result of calc
 Stat *task_get_stat(TaskId id, i32 *is_ready) {
-    if (is_local_task(id)) {
+    if (id.node == ctx.self_id) {
         return local_task_get_stat(id, is_ready);
     } else {
-        printf("Network tasks are unsupported\n");
-        panic();
+        return (Stat *)get_remote_task_result(id, RequestInfoType_Stat, is_ready);
     }
 }
 // get data. op_id can be InvalidOperation in some cases - but that is not error.
 DataTaskResult *task_get_data(TaskId id, i32 *is_ready) {
-    if (is_local_task(id)) {
+    if (id.node == ctx.self_id) {
         return local_task_get_data(id, is_ready);
     } else {
-        printf("Network tasks are unsupported\n");
-        panic();
+        return (DataTaskResult *)get_remote_task_result(id, RequestInfoType_Data, is_ready);
     }
 }
 // safely frees remote and local segment from task_get_data
@@ -283,57 +246,9 @@ void task_unref_segment(DataTaskResult *result) {
         if (result->data[i].op == InvalidOperation) {
             // TODO: migrate to custom allocators for bytes
             // remote bytes -> free them
-            free(result->data[i].seg.data);
+            free((void *)result->data[i].seg.data);
         }
     }
+    // free result structure
+    free(result);
 }
-
-static void remember_guid(const Guid *guid)
-    hmputs(ctx.guid_set, (struct GuidKey){guid});
-
-    // reallocate buffer
-    if (ctx.guid_buffer_head - ctx.guid_buffer_tail >= len) {
-        i64 new_len = len == 0 ? 1024 : len * 2;
-        void *new_buf = malloc(new_len * sizeof(*ctx.guid_buffer));
-        i64 tail_idx = len == 0 ? 0 : ctx.guid_buffer_tail % len;
-        i64 first_part = len - tail_idx;
-        memcpy(new_buf, ctx.guid_buffer + tail_idx, first_part * sizeof(*ctx.guid_buffer));
-        if (tail_idx > 0) {
-            memcpy((char *)new_buf + first_part * sizeof(*ctx.guid_buffer), ctx.guid_buffer, tail_idx * sizeof(*ctx.guid_buffer));
-        }
-        free(ctx.guid_buffer);
-        ctx.guid_buffer = new_buf;
-        ctx.guid_buffer_size = new_len;
-        ctx.guid_buffer_tail = 0;
-        ctx.guid_buffer_head = len;
-    }
-    assert(ctx.guid_buffer_size != 0);
-    i64 head = ctx.guid_buffer_head % ctx.guid_buffer_size;
-    ctx.guid_buffer[head].expires = now + ctx.guid_expiration_period;
-    ctx.guid_buffer[head].guid = guid;
-    ctx.guid_buffer_head++;
-}
-
-bool has_or_remember_guid(Guid guid) {
-    rwl_write(&ctx.guid_lock);
-    Time now = get_time();
-
-    i64 len = ctx.guid_buffer_size;
-    if (len != 0) {
-        i64 tail = ctx.guid_buffer_tail % len;
-        while (ctx.guid_buffer_tail < ctx.guid_buffer_head && ctx.guid_buffer[tail].expires < now) {
-            hmdel(ctx.guid_set, ctx.guid_buffer[tail].guid);
-            tail = tail + 1 >= len ? 0 : tail + 1;
-            ctx.guid_buffer_tail++;
-        }
-    }
-
-    i64 res = hmgeti(ctx.guid_set, guid);
-    if (res == -1) {
-        remember_guid(&guid);
-    }
-
-    rwl_unwrite(&ctx.guid_lock);
-    return res != -1;
-}
-

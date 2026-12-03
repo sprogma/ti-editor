@@ -65,17 +65,7 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
 
                 has_or_remember_guid(ans->guid);
 
-                Channel *ans_ch = open_channel(peer, true);
-                if (ans_ch == NULL) {
-                    net_log("%s:GET_OPERATION_BY_ID id=%llu [channel creation failed]", v, msg->op_id);
-                    free(buffer);
-                    break;
-                }
-                if (channel_send(ans_ch, ans, sizeof(*ans) + ans->data_size, true) != 0) {
-                    free(buffer);
-                    net_log("%s:GET_OPERATION_BY_ID id=%llu [channel_send failed]", v, msg->op_id);
-                    break;
-                }
+                send_to_peer(peer, (byte *)ans, sizeof(*ans) + ans->data_size, false);
                 net_log("%s:GET_OPERATION_BY_ID id=%llu [answered]: size=%lld", v, msg->op_id, sizeof(ans) + ans->data_size);
                 free(buffer);
             } else {
@@ -146,25 +136,125 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
                 return;
             }
 
-            if (msg->node == ctx.self_id) {
-                TaskId *tasks = malloc(sizeof(*tasks) * msg->requests_count);
-                network_local_run(tasks, info, info_count);
+            net_log("%s:START_TASK to_node=%lld from_node=%lld total_tasks=%lld", v, msg->to_node, msg->from_node, msg->info_count);
 
-                AnswerStartTask *ans = malloc(sizeof(*ans) + sizeof(*ans->tasks) * msg->requests_count);
+            if (msg->to_node == ctx.self_id) {
+                RequestInfo *info = msg->info;
+                for (i64 i = 0; i < msg->info_count; ++i) {
+                    if (info[i].request_type == RequestInfoType_Stat) {
+                        const byte *data_ptr = data + info[i].stat.args_offset;
+                        u64 size = info[i].stat.args_size;
+                        info[i].stat.args_ptr = malloc(size);
+                        memcpy(info[i].stat.args_ptr, data_ptr, size);
+                    }
+                }
+
+                AnswerStartTask *ans;
+                u64 ans_size = sizeof(*ans) + sizeof(*ans->tasks) * msg->info_count;
+
+                ans = malloc(ans_size);
+                ans->request_type = START_TASK | ANSWER_MASK;
+                ans->task_guid = msg->task_guid;
+                ans->tasks_count = msg->info_count;
+                ans->to_node = msg->from_node;
+                network_local_run(ans->tasks, info, msg->info_count);
+
+                send_to_node(ans->to_node, (byte *)ans, ans_size, true);
+
+                free(ans);
             } else {
-                Guid guid;
-                random_bytes(&guid, sizeof(guid));
-                network_send_run(node, dest, info, info_count, guid);
-                has_or_remember_guid(guid);
+                // retransmit request without changes
+                send_to_node(msg->to_node, data, len, false);
             }
-            if ()
         } break;
-        case START_TASK | ANSWER: {
+        case START_TASK | ANSWER_MASK: {
             AnswerStartTask *msg = (void *)data;
-            ...
-        }
+            if (has_or_remember_guid(msg->guid)) {
+                return;
+            }
+            net_log("%s:START_TASK:ANSWER to_node=%lld total_tasks=%lld", v, msg->to_node, msg->tasks_count);
+
+            if (msg->to_node == ctx.self_id) {
+                rwl_write(&ctx.task_lock);
+                if (!hmdel(ctx.task_events, msg->task_guid)) {
+                    printf("Unexpected answer on request\n");
+                    panic();
+                }
+                rwl_unwrite(&ctx.task_lock);
+            } else {
+                // retransmit request without changes
+                send_to_node(msg->to_node, data, len, false);
+            }
+        } break;
+        case GET_TASK_RESULT: {
+            RequestGetTaskResult *msg = (void *)data;
+            if (has_or_remember_guid(msg->guid)) {
+                return;
+            }
+
+            net_log("%s:GET_TASK_RESULT: from_node = %lld, task = %lld:%lld\n", v, msg->from_node, msg->task.node, msg->task.id);
+
+            if (msg->task.id == ctx.self_id) {
+                printf("->  local task [must get & return result]\n");
+                // void *res = ...
+            } else {
+                send_to_node(msg->task.node, data, len, true);
+            }
+        } break;
         default:
             printf("UNHANDLED REQUEST TYPE\n");
             panic();
     }
 }
+
+static void remember_guid(const Guid *guid) {
+    hmputs(ctx.guid_set, (struct GuidKey){ *guid });
+    u64 len = ctx.guid_buffer_size;
+    // reallocate buffer
+    if (ctx.guid_buffer_head - ctx.guid_buffer_tail >= len) {
+        i64 new_len = len == 0 ? 1024 : len * 2;
+        void *new_buf = malloc(new_len * sizeof(*ctx.guid_buffer));
+        i64 tail_idx = len == 0 ? 0 : ctx.guid_buffer_tail % len;
+        i64 first_part = len - tail_idx;
+        memcpy(new_buf, ctx.guid_buffer + tail_idx, first_part * sizeof(*ctx.guid_buffer));
+        if (tail_idx > 0) {
+            memcpy((char *)new_buf + first_part * sizeof(*ctx.guid_buffer), ctx.guid_buffer, tail_idx * sizeof(*ctx.guid_buffer));
+        }
+        free(ctx.guid_buffer);
+        ctx.guid_buffer = new_buf;
+        ctx.guid_buffer_size = new_len;
+        ctx.guid_buffer_tail = 0;
+        ctx.guid_buffer_head = len;
+    }
+
+    Time now = get_time();
+    assert(ctx.guid_buffer_size != 0);
+    i64 head = ctx.guid_buffer_head % ctx.guid_buffer_size;
+    ctx.guid_buffer[head].expires = now + ctx.guid_expiration_period;
+    ctx.guid_buffer[head].guid = *guid;
+    ctx.guid_buffer_head++;
+}
+
+bool has_or_remember_guid(Guid guid) {
+    rwl_write(&ctx.guid_lock);
+    Time now = get_time();
+
+    i64 len = ctx.guid_buffer_size;
+    if (len != 0) {
+        i64 tail = ctx.guid_buffer_tail % len;
+        while (ctx.guid_buffer_tail < ctx.guid_buffer_head && ctx.guid_buffer[tail].expires < now) {
+            hmdel(ctx.guid_set, ctx.guid_buffer[tail].guid);
+            tail = tail + 1 >= len ? 0 : tail + 1;
+            ctx.guid_buffer_tail++;
+        }
+    }
+
+    i64 res = hmgeti(ctx.guid_set, guid);
+    if (res == -1) {
+        remember_guid(&guid);
+    }
+
+    rwl_unwrite(&ctx.guid_lock);
+    return res != -1;
+}
+

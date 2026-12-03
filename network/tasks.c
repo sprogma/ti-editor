@@ -139,7 +139,7 @@ static QUIC_STATUS QUIC_API connection_callback(HQUIC connection, void *context,
                 atomic_store_explicit(&peer->ctrl_stream, ch, memory_order_release);
 
                 ch->is_handshake_pending = true;
-                channel_send(ch, &ctx.self_id, sizeof(ctx.self_id), false);
+                channel_send(ch, (const byte *)&ctx.self_id, sizeof(ctx.self_id), false);
             }
             break;
         }
@@ -166,7 +166,7 @@ static QUIC_STATUS QUIC_API connection_callback(HQUIC connection, void *context,
                     ref_channel(ch);
 
                     ch->is_handshake_pending = true;
-                    channel_send(ch, &ctx.self_id, sizeof(ctx.self_id), false);
+                    channel_send(ch, (const byte *)&ctx.self_id, sizeof(ctx.self_id), false);
                 }
             }
 
@@ -620,7 +620,7 @@ Channel *open_channel(Peer *peer, bool is_framed) {
 }
 
 // fin = true -> close our side, for one time channels / other closing
-i32 channel_send(Channel *ch, const void *data, u32 len, bool finalizate) {
+i32 channel_send(Channel *ch, const byte *data, u32 len, bool finalizate) {
     if (!ctx.api || !ch) {
         return 1;
     }

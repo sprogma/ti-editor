@@ -9,8 +9,6 @@ void init_task_subsystem();
 
 void worker_thread(void *arg);
 
-#define is_local_task(id) (((id) & 0x8000000000000000ull) == 0)
-
 TaskId start_local_task(TaskFunction fn, void *arg, i64 priority);
 void stop_local_task(TaskId id, u64 code);
 

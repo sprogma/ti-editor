@@ -95,9 +95,9 @@ int main(int argc, char **argv) {
     TaskId tsk[3];
 
     network_run(network_get_self(), tsk, rq, 3);
-    assert(tsk[0] != InvalidTaskId);
-    assert(tsk[1] != InvalidTaskId);
-    assert(tsk[2] != InvalidTaskId);
+    assert(IsValidTask(tsk[0]));
+    assert(IsValidTask(tsk[1]));
+    assert(IsValidTask(tsk[2]));
 
     printf("Tasks runned\n");
 
@@ -233,7 +233,64 @@ static char *cmd_read(char **args, u64 argc) {
     };
     TaskId tsk;
     network_run(network_get_self(), &tsk, rq, 1);
-    assert(tsk != InvalidTaskId);
+    assert(IsValidTask(tsk));
+    DataTaskResult *d0;
+    int is_ready;
+    struct timespec duration = { .tv_sec = 0, .tv_nsec = 10000000 }; // 10 ms
+    do { d0 = task_get_data(tsk, &is_ready); thrd_sleep(&duration, NULL); } while (!is_ready);
+    char *dst = buf;
+    for (int i = 0; i < d0->data_count; ++i) {
+        memcpy(dst, d0->data[i].seg.data, d0->data[i].seg.size);
+        dst += d0->data[i].seg.size;
+    }
+    *dst = 0;
+    return buf;
+bad:
+    printf("ERROR: probably given non integer values, or not 3, 4 or 5...\n");
+    buf[0] = 0;
+    return buf;
+}
+
+static char *cmd_read_ex(char **args, u64 argc) {
+    static char buf[1024];
+    i64 noid, opid, a1, a2, d1, d2;
+    if (argc == 5) {
+        if (!to_i64(args[1], &noid)) goto bad;
+        if (!to_i64(args[2], &opid)) goto bad;
+        if (!to_i64(args[3], &a1)) goto bad;
+        if (!to_i64(args[4], &a2)) goto bad;
+        d1 = 0;
+        d2 = 0;
+    } else if (argc == 6) {
+        if (!to_i64(args[1], &noid)) goto bad;
+        if (!to_i64(args[2], &opid)) goto bad;
+        if (!to_i64(args[3], &a1)) goto bad;
+        if (!to_i64(args[4], &d1)) goto bad;
+        if (!to_i64(args[5], &d2)) goto bad;
+        a2 = a1;
+    } else if (argc == 7) {
+        if (!to_i64(args[1], &noid)) goto bad;
+        if (!to_i64(args[2], &opid)) goto bad;
+        if (!to_i64(args[3], &a1)) goto bad;
+        if (!to_i64(args[4], &d1)) goto bad;
+        if (!to_i64(args[5], &a2)) goto bad;
+        if (!to_i64(args[6], &d2)) goto bad;
+    } else {
+        goto bad;
+    }
+
+    RequestInfo rq[1] = {
+        {
+            .request_type = RequestInfoType_Data,
+            .data = {
+                .op = opid,
+                .range = {{a1, d1}, {a2, d2}},
+            },
+        },
+    };
+    TaskId tsk;
+    network_run(noid, &tsk, rq, 1);
+    assert(IsValidTask(tsk));
     DataTaskResult *d0;
     int is_ready;
     struct timespec duration = { .tv_sec = 0, .tv_nsec = 10000000 }; // 10 ms
@@ -274,7 +331,44 @@ static char *cmd_anchor(char **args, u64 argc) {
     };
     TaskId tsk;
     network_run(network_get_self(), &tsk, rq, 1);
-    assert(tsk != InvalidTaskId);
+    assert(IsValidTask(tsk));
+    i64 a0;
+    int is_ready;
+    struct timespec duration = { .tv_sec = 0, .tv_nsec = 10000000 }; // 10 ms
+    do { a0 = task_get_anchor(tsk, &is_ready); thrd_sleep(&duration, NULL); } while (!is_ready);
+    sprintf(buf, "%lld", a0);
+    return buf;
+bad:
+    printf("ERROR: probably given non integer values, or not 3...\n");
+    buf[0] = 0;
+    return buf;
+}
+
+static char *cmd_anchor_ex(char **args, u64 argc) {
+    static char buf[1024];
+    i64 noid, opid, a1, a2;
+    if (argc == 4) {
+        if (!to_i64(args[1], &noid)) goto bad;
+        if (!to_i64(args[2], &opid)) goto bad;
+        if (!to_i64(args[3], &a1)) goto bad;
+        if (!to_i64(args[4], &a2)) goto bad;
+    } else {
+        goto bad;
+    }
+
+    RequestInfo rq[1] = {
+        {
+            .request_type = RequestInfoType_Anchor,
+            .anchor = {
+                .op = opid,
+                .base = a1,
+                .request = a2,
+            },
+        },
+    };
+    TaskId tsk;
+    network_run(noid, &tsk, rq, 1);
+    assert(IsValidTask(tsk));
     i64 a0;
     int is_ready;
     struct timespec duration = { .tv_sec = 0, .tv_nsec = 10000000 }; // 10 ms
@@ -525,8 +619,15 @@ static char *cmd_help(char **args, u64 argc) {
         "    get [op_id] [anchor1] [anchor2] \n"
         "    get [op_id] [anchor1] [offset1] [offset2] \n"
         "    get [op_id] [anchor1] [offset1] [anchor2] [offset2] \n"
+        "getx -> same as get but has remote node argument \n"
+        "    get [node_id] [op_id] [anchor1] [anchor2] \n"
+        "    get [node_id] [op_id] [anchor1] [anchor2] \n"
+        "    get [node_id] [op_id] [anchor1] [offset1] [offset2] \n"
+        "    get [node_id] [op_id] [anchor1] [offset1] [anchor2] [offset2] \n"
         "pos -> request anchor offset in operation \n"
         "    pos [op_id] [anchor1] [anchor2] \n"
+        "posx -> same as pos but has remote node argument \n"
+        "    pos [node_id] [op_id] [anchor1] [anchor2] \n"
         "op -> start operation, supports only no or one string argument to it \n"
         "    op [type_id] \n"
         "    op [type_id] [string_argument] \n"
@@ -544,7 +645,9 @@ static void init_builtins(void) {
     shputs(g_cmds, ((Command){.key="echo",  .fn=cmd_echo}));
     shputs(g_cmds, ((Command){.key="at",    .fn=cmd_at}));
     shputs(g_cmds, ((Command){.key="get",   .fn=cmd_read}));
+    shputs(g_cmds, ((Command){.key="getx",  .fn=cmd_read_ex}));
     shputs(g_cmds, ((Command){.key="pos",   .fn=cmd_anchor}));
+    shputs(g_cmds, ((Command){.key="posx",  .fn=cmd_anchor_ex}));
     shputs(g_cmds, ((Command){.key="op",    .fn=start_op}));
     shputs(g_cmds, ((Command){.key="con",   .fn=cmd_connect}));
     shputs(g_cmds, ((Command){.key="ls",    .fn=list_net}));
