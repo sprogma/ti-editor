@@ -37,12 +37,11 @@ STRUCT (Task) {
         } local;
         struct {
             TaskId ref_id;
-            // TODO: debatch request and send it one by one
-            //       storing payload here, so no malloc needed.
-            // Time last_sent_time;
-            // u64 retry_count;
-            // void *req_payload;
-            // u64 req_size;
+            NetworkNode node;
+            Time last_send_time;
+            u64 retry_count;
+            void *req_data;
+            u64 req_size;
         } remote;
     };
 };
@@ -194,10 +193,52 @@ TaskId start_local_task(TaskFunction fn, void *arg, i64 priority) {
 }
 
 TaskId start_remote_task(NetworkNode node) {
-    TaskId id = alloc_task(priority);
+    TaskId id = alloc_task(0);
+
+    rwl_read(&ctx.lock);
+
+    Time now = get_time();
+
+    assert(ctx.generations[CELL(id)] == GEN(id));
+
+    Task *task = &ctx.tasks[CELL(id)].task;
+    *task = (Task) {
+        .state = TaskStateType_StartingRemote,
+        .result = NULL,
+        .t_start_time = now,
+        .t_last_event_time = now,
+        .t_execution_self = 0,
+        .t_execution_wait = 0,
+        .remote = {
+            .ref_id = InvalidTaskId,
+            .node = node,
+            .last_send_time = now,
+            .retry_count = 10,
+            .req_data = data,
+            .req_size = data_size,
+        }
+    };
+
+    rwl_unread(&ctx.lock);
 
     printf("Task %lld:%lld is pending from node %lld\n", id.node, id.id, node);
     return id;
+}
+
+void bind_remote_task(TaskId proxy, TaskId remote) {
+    rwl_read(&ctx.lock);
+
+    assert(ctx.generations[CELL(proxy)] == GEN(proxy));
+
+    Task *task = &ctx.tasks[CELL(proxy)];
+
+    assert(task->remote.node == remote.node);
+
+    atomic_store_explicit(&task->state, TaskStateType_RunningRemote, memory_order_release);
+    task->remote.ref_id = remote;
+    free(task->remote.req_data),
+
+    rwl_unread(&ctx.lock);
 }
 
 void stop_local_task(TaskId id, u64 code) {
@@ -292,9 +333,9 @@ void internal_fiber_on_return_c(void *res) {
 
     rwl_read(&ctx.lock);
     i64 current_cell = CELL(tls_worker.current_id);
-    atomic_store_explicit(&ctx.tasks[current_cell].task.state, TaskStateType_Finished, memory_order_release);
     ctx.tasks[current_cell].task.result = res;
     ctx.tasks[current_cell].task.fiber = NULL;
+    atomic_store_explicit(&ctx.tasks[current_cell].task.state, TaskStateType_Finished, memory_order_release);
     tls_worker.finish_current = true;
     rwl_unread(&ctx.lock);
 

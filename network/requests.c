@@ -136,32 +136,21 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
                 return;
             }
 
-            net_log("%s:START_TASK to_node=%lld from_node=%lld total_tasks=%lld", v, msg->to_node, msg->from_node, msg->info_count);
+            net_log("%s:START_TASK to_node=%lld proxy_id=%lld:%lld", v, msg->to_node, msg->proxy.node, msg->proxy.id);
 
             if (msg->to_node == ctx.self_id) {
-                RequestInfo *info = msg->info;
-                for (i64 i = 0; i < msg->info_count; ++i) {
-                    if (info[i].request_type == RequestInfoType_Stat) {
-                        const byte *data_ptr = data + info[i].stat.args_offset;
-                        u64 size = info[i].stat.args_size;
-                        info[i].stat.args_ptr = malloc(size);
-                        memcpy(info[i].stat.args_ptr, data_ptr, size);
-                    }
+                if (msg->info.request_type == RequestInfoType_Stat) {
+                    msg->info.args_ptr = msg->data;
                 }
+                // now msg->info is fully prepared local info
+                AnswerStartTask ans;
+                ans.request_type = START_TASK | ANSWER_MASK;
+                init_random(&ans.guid, sizeof(ans.guid));
+                ans.task = msg->proxy;
 
-                AnswerStartTask *ans;
-                u64 ans_size = sizeof(*ans) + sizeof(*ans->tasks) * msg->info_count;
-
-                ans = malloc(ans_size);
-                ans->request_type = START_TASK | ANSWER_MASK;
-                ans->task_guid = msg->task_guid;
-                ans->tasks_count = msg->info_count;
-                ans->to_node = msg->from_node;
-                network_local_run(ans->tasks, info, msg->info_count);
+                network_local_run(&ans.new_remote, &msg->info, 1);
 
                 send_to_node(ans->to_node, (byte *)ans, ans_size, true);
-
-                free(ans);
             } else {
                 // retransmit request without changes
                 send_to_node(msg->to_node, data, len, false);
@@ -172,15 +161,11 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
             if (has_or_remember_guid(msg->guid)) {
                 return;
             }
+
             net_log("%s:START_TASK:ANSWER to_node=%lld total_tasks=%lld", v, msg->to_node, msg->tasks_count);
 
-            if (msg->to_node == ctx.self_id) {
-                rwl_write(&ctx.task_lock);
-                if (!hmdel(ctx.task_events, msg->task_guid)) {
-                    printf("Unexpected answer on request\n");
-                    panic();
-                }
-                rwl_unwrite(&ctx.task_lock);
+            if (msg->task.node == ctx.self_id) {
+                bind_remote_task(msg->task, msg->new_remote);
             } else {
                 // retransmit request without changes
                 send_to_node(msg->to_node, data, len, false);

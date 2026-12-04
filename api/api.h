@@ -212,7 +212,7 @@ CORE_API void task_unref_segment(DataTaskResult *result);
 
 typedef enum {
     TaskStateType_RunningLocal, // this is local task
-    TaskStateType_WaitingAck, // task is initializating on another node, no ack was received
+    TaskStateType_StartingRemote, // task is initializating on another node, no ack was received
     TaskStateType_RunningRemote, // task is running on another node
     TaskStateType_Finished, // task data is available, waiting for task_get_* call to free them
 } TaskStateType;

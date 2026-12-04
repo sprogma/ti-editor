@@ -10,9 +10,9 @@
 
 enum {
     GET_OPERATION_BY_ID,
-    GET_TASK_RESULT,
-    START_TASK,
     SHARE_STATISTIC,
+    START_TASK,
+    UPDATE_TASK_RESULT,
 };
 
 REQUEST (RequestHeader) {
@@ -47,41 +47,34 @@ REQUEST (RequestStartTask) { // TODO: move to new stream if size is big
     Guid guid;
 
     NetworkNode to_node;
-    NetworkNode from_node;
 
-    Guid task_guid; // exactly once
-    u32 info_count;
-    RequestInfo info[]; // TODO: pack data, instead of union
+    TaskId proxy; // task id on 'from_node', to set result into
+    RequestInfo info; // TODO: pack data, instead of union
+    byte[] data; // buffer for offsets inside 'info'
 };
 
 CONTROL_STREAM REQUEST (AnswerStartTask) {
     RequestHeader;
     Guid guid;
 
-    NetworkNode to_node;
-
-    Guid task_guid; // exactly once
-    u32 tasks_count;
-    TaskId tasks[];
+    TaskId task; // from 'proxy' field of RequestStartTask
+    TaskId new_remote; // new started remote task
 };
 
-CONTROL_STREAM REQUEST (RequestGetTaskResult) {
+CONTROL_STREAM REQUEST (RequestUpdateTaskResult) {
     RequestHeader;
     Guid guid;
 
-    NetworkNode from_node;
+    TaskId task; // from 'proxy' field of RequestStartTask
     RequestInfoType result_type;
-    TaskId task;
+    byte[] data;
 };
 
-REQUEST (AnswerGetTaskResult) {
+REQUEST (AnswerRequestUpdateTaskResult) {
     RequestHeader;
     Guid guid;
 
-    NetworkNode node;
-    TaskId task;
-    u32 data_size;
-    byte data[];
+    TaskId ack_task; // 'remote' task id which now could be freed [result was copied]
 };
 
 #endif // REQUESTS_H

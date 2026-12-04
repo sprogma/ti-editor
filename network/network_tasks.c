@@ -137,6 +137,11 @@ void network_send_run(NetworkNode node, TaskId *dest, const RequestInfo *info, i
     hmput(ctx.task_events, req->task_guid, req);
     rwl_unwrite(&ctx.task_lock);
 
+    // create local tasks
+    for (i64 i = 0; i < info_count; ++i) {
+        dest[i] = start_remote_task(node);
+    }
+
     send_to_node(node, (byte *)req, req_size, false);
 }
 
