@@ -168,22 +168,57 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
                 bind_remote_task(msg->task, msg->new_remote);
             } else {
                 // retransmit request without changes
-                send_to_node(msg->to_node, data, len, false);
+                send_to_node(msg->task.node, data, len, false);
             }
         } break;
-        case GET_TASK_RESULT: {
-            RequestGetTaskResult *msg = (void *)data;
+        case UPDATE_TASK_RESULT: {
+            RequestUpdateTaskResult *msg = (void *)data;
             if (has_or_remember_guid(msg->guid)) {
                 return;
             }
 
-            net_log("%s:GET_TASK_RESULT: from_node = %lld, task = %lld:%lld\n", v, msg->from_node, msg->task.node, msg->task.id);
+            net_log("%s:GET_TASK_RESULT: proxy=%lld:%lld, res_type=%lld\n", v, msg->task.node, msg->task.id, msg->result_type);
 
-            if (msg->task.id == ctx.self_id) {
-                printf("->  local task [must get & return result]\n");
-                // void *res = ...
+            if (msg->task.node == ctx.self_id) {
+                u64 data_size = len - sizeof(*msg);
+                switch (msg->result_type) {
+                    case RequestInfoType_Data: {
+                        // packed structure: header + data in one buffer
+                        DataTaskResult *res = malloc(data_size);
+                        memcpy(res, msg->data, data_size);
+                        res->data = (byte *)res + sizeof(*res);
+                        local_proxy_set_result(msg->task, res, data_size);
+                    } break;
+                    case RequestInfoType_Anchor: {
+                        i64 res = 0;
+                        assert(data_size == sizeof(res));
+                        memcpy(&res, msg->data, data_size);
+                        local_proxy_set_result(msg->task, res, data_size);
+                    } break;
+                    case RequestInfoType_Stat: {
+                        Stat *res = malloc(data_size);
+                        memcpy(res, msg->data, data_size);
+                        local_proxy_set_result(msg->task, res, data_size);
+                        printf("Not implemented; stats\n");
+                        panic();
+                    } break;
+                }
             } else {
                 send_to_node(msg->task.node, data, len, true);
+            }
+        } break;
+        case UPDATE_TASK_RESULT | ANSWER_MASK: {
+            AnswerRequestUpdateTaskResult* msg = (void *)data;
+            if (has_or_remember_guid(msg->guid)) {
+                return;
+            }
+
+            net_log("%s:GET_TASK_RESULT:ANSWER ack_task=%lld:%lld\n", v, msg->ack_task.node, msg->ack_task.id);
+
+            if (msg->ack_task.node == ctx.self_id) {
+                ...
+            } else {
+                send_to_node(msg->ack_task.node, data, len, true);
             }
         } break;
         default:

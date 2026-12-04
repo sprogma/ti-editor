@@ -15,6 +15,7 @@ void stop_local_task(TaskId id, u64 code);
 // local proxy for pending networking
 TaskId start_remote_task(NetworkNode node);
 void bind_remote_task(TaskId proxy, TaskId remote);
+void local_proxy_set_result(TaskId id, void *res, i64 res_size);
 
 i64 local_task_get_anchor(TaskId id, i32 *is_ready);
 Stat *local_task_get_stat(TaskId id, i32 *is_ready);

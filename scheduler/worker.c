@@ -18,7 +18,7 @@ static inline bool is_runnable(TaskStateType state) {
 
 STRUCT (Task) {
     _Atomic TaskStateType state;
-    void *result;
+    _Atomic void *result;
 
     // telemetry
     _Atomic Time t_start_time;
@@ -228,7 +228,10 @@ TaskId start_remote_task(NetworkNode node) {
 void bind_remote_task(TaskId proxy, TaskId remote) {
     rwl_read(&ctx.lock);
 
-    assert(ctx.generations[CELL(proxy)] == GEN(proxy));
+    if (ctx.generations[CELL(id)] != GEN(id)) {
+        rwl_unread(&ctx.lock);
+        return;
+    }
 
     Task *task = &ctx.tasks[CELL(proxy)];
 
@@ -240,6 +243,35 @@ void bind_remote_task(TaskId proxy, TaskId remote) {
 
     rwl_unread(&ctx.lock);
 }
+
+void local_proxy_set_result(TaskId id, void *res, i64 res_size) {
+    rwl_read(&ctx.lock);
+
+    if (ctx.generations[CELL(id)] != GEN(id)) {
+        free(res);
+        rwl_unread(&ctx.lock);
+        return;
+    }
+
+    Task *task = &ctx.tasks[CELL(id)];
+
+    void *expected_res = NULL;
+    if (atomic_compare_exchange_strong_explicit(&task->result, &expected_res, res, memory_order_release, memory_order_relaxed))
+    {
+        if (task->remote.req_data) {
+            free(task->remote.req_data);
+            task->remote.req_data = NULL;
+        }
+
+        atomic_store_explicit(&task->state, TaskStateType_Finished, memory_order_release);
+    } else {
+        free(res);
+    }
+
+    rwl_unread(&ctx.lock);
+}
+
+
 
 void stop_local_task(TaskId id, u64 code) {
     assert(code != 0);
@@ -333,9 +365,10 @@ void internal_fiber_on_return_c(void *res) {
 
     rwl_read(&ctx.lock);
     i64 current_cell = CELL(tls_worker.current_id);
-    ctx.tasks[current_cell].task.result = res;
-    ctx.tasks[current_cell].task.fiber = NULL;
-    atomic_store_explicit(&ctx.tasks[current_cell].task.state, TaskStateType_Finished, memory_order_release);
+    Task *task = &ctx.tasks[current_cell].task;
+    task->fiber = NULL;
+    atomic_store_explicit(&task->result, res, memory_order_relaxed);
+    atomic_store_explicit(&task->state, TaskStateType_Finished, memory_order_release);
     tls_worker.finish_current = true;
     rwl_unread(&ctx.lock);
 
@@ -481,26 +514,42 @@ API_METHOD u64 wait(TaskId *ids, u64 count) {
 }
 
 static void *local_task_get_result(TaskId id, i32 *is_ready) {
-    printf("Getting result for %lld:%lld\n", id.node, id.id);
     i64 cell = CELL(id);
 
     rwl_read(&ctx.lock);
+
     if (ctx.generations[cell] != GEN(id)) {
         printf("Task id %lld:%lld is invalid\n", id.node, id.id);
         panic();
     }
-    if (atomic_load_explicit(&ctx.tasks[cell].task.state, memory_order_acquire) != TaskStateType_Finished) {
+
+    Task *task = &ctx.tasks[cell].task;
+
+    TaskStateType expected = TaskStateType_Finished;
+    if (!atomic_compare_exchange_strong_explicit(
+            &task->state,
+            &expected,
+            TaskStateType_Consumed,
+            memory_order_acquire,
+            memory_order_relaxed))
+    {
         if (is_ready) *is_ready = 0;
         rwl_unread(&ctx.lock);
         return NULL;
     }
-    *is_ready = 1;
-    void *res = ctx.tasks[cell].task.result;
+
+    // here only one thread goes
+
+    void *res = atomic_load_explicit(&task->result, memory_order_relaxed);
+    if (is_ready) *is_ready = 1;
+
     rwl_unread(&ctx.lock);
 
     free_task(id);
     return res;
 }
+
+
 
 i64 local_task_get_anchor(TaskId id, i32 *is_ready) { return (i64)local_task_get_result(id, is_ready); }
 Stat *local_task_get_stat(TaskId id, i32 *is_ready) { return local_task_get_result(id, is_ready); }

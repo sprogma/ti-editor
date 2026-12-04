@@ -215,6 +215,7 @@ typedef enum {
     TaskStateType_StartingRemote, // task is initializating on another node, no ack was received
     TaskStateType_RunningRemote, // task is running on another node
     TaskStateType_Finished, // task data is available, waiting for task_get_* call to free them
+    TaskStateType_Consumed, // same as finished. Could be returned in some data-race cases [means data is already taken by another thread]
 } TaskStateType;
 
 STRUCT (TaskState) {
