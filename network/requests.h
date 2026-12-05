@@ -67,7 +67,7 @@ CONTROL_STREAM REQUEST (RequestUpdateTaskResult) {
 
     TaskId task; // from 'proxy' field of RequestStartTask
     TaskId remote_task; // 'remote' task id, to which send ack
-    RequestInfoType result_type;
+    StatisticId task_type;
     byte data[];
 };
 

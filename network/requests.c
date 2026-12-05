@@ -183,38 +183,13 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
 
             net_log("%s:GET_TASK_RESULT: proxy=%lld:%lld, res_type=%lld", v, msg->task.node, msg->task.id, msg->result_type);
 
-            if (msg->task.node == ctx.self_id) {            
+            if (msg->task.node == ctx.self_id) {
                 u64 data_size = len - sizeof(*msg);
-                switch (msg->result_type) {
-                    case RequestInfoType_Data: {
-                        i64 elements_count = data_size / sizeof(ReferenceSegment);
-                        // packed structure: header + data in one buffer
-                        STRUCT (Layout) { // use for alignment
-                            DataTaskResult res;
-                            ReferenceSegment data[];
-                        };
-                        size_t total_size = offsetof(Layout, data) + elements_count * sizeof(ReferenceSegment);
-                        struct Layout *mem = malloc(total_size);
-                        DataTaskResult *res = &mem->res;
-                        res->data = mem->data;
-                        res->data_count = elements_count;
-                        memcpy(res->data, msg->data, data_size);
-                        local_proxy_set_result(msg->task, res);
-                    } break;
-                    case RequestInfoType_Anchor: {
-                        i64 res = 0;
-                        assert(data_size == sizeof(res));
-                        memcpy(&res, msg->data, data_size);
-                        local_proxy_set_result(msg->task, (void *)res);
-                    } break;
-                    case RequestInfoType_Stat: {
-                        Stat *res = malloc(data_size);
-                        memcpy(res, msg->data, data_size);
-                        local_proxy_set_result(msg->task, res);
-                        printf("Not implemented; stats\n");
-                        panic();
-                    } break;
-                }
+                Stat *res = malloc(data_size);
+                memcpy(res, msg->data, data_size);
+                local_proxy_set_result(msg->task, res);
+                printf("Not implemented; stats [%lld]\n", msg->task_type);
+                panic();
 
                 // send ACK
                 AnswerRequestUpdateTaskResult ans;
@@ -235,7 +210,7 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
 
             if (msg->ack_task.node == ctx.self_id) {
                 // free value inside 'task_update_result' buffer
-                
+
                 rwl_write(&ctx.task_update_result_lock);
                 i64 pos = hmgeti(ctx.task_update_result, msg->ack_task);
                 if (pos != -1) {

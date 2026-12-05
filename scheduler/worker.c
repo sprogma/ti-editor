@@ -28,7 +28,7 @@ STRUCT (Task) {
 
     // proxy is allowed for all types of tasks
     TaskId proxy_id;
-    RequestInfoType type;
+    StatisticId type;
 
     union {
         struct {
@@ -172,7 +172,7 @@ static void enqueue_task(TaskId id) {
     rwl_unwrite(&ctx.lock);
 }
 
-TaskId start_local_task(TaskFunction fn, void *arg, i64 priority, TaskId proxy_id, RequestInfoType task_type) {
+TaskId start_local_task(TaskFunction fn, void *arg, i64 priority, TaskId proxy_id, StatisticId task_type) {
     TaskId id = alloc_task(priority);
 
     rwl_read(&ctx.lock);
@@ -210,7 +210,7 @@ TaskId start_proxy() {
     return alloc_task(0);
 }
 
-void init_remote_task(TaskId allocated_proxy_id, NetworkNode node, void *request, u64 request_size, TaskId remote_proxy_id, RequestInfoType task_type) {
+void init_remote_task(TaskId allocated_proxy_id, NetworkNode node, void *request, u64 request_size, TaskId remote_proxy_id, StatisticId task_type) {
     rwl_read(&ctx.lock);
 
     Time now = get_time();
@@ -391,7 +391,7 @@ void internal_fiber_on_return_c(void *res) {
     Task *task = &ctx.tasks[current_cell].task;
     task->local.fiber = NULL;
     TaskId proxy = task->proxy_id;
-    RequestInfoType task_type = task->type;
+    StatisticId task_type = task->type;
     atomic_store_explicit(&task->result, res, memory_order_relaxed);
     atomic_store_explicit(&task->state, TaskStateType_Finished, memory_order_release);
     tls_worker.finish_current = true;
@@ -675,7 +675,7 @@ API_METHOD u64 wait(TaskId *ids, u64 count) {
     return atomic_load_explicit(&tls_worker.current->pending_cancellation, memory_order_relaxed);
 }
 
-void *local_task_get_result_generic(TaskId id, i32 *is_ready) {
+Stat *local_task_get_result(TaskId id, i32 *is_ready) {
     i64 cell = CELL(id);
 
     rwl_read(&ctx.lock);
@@ -709,25 +709,4 @@ void *local_task_get_result_generic(TaskId id, i32 *is_ready) {
 
     free_task(id);
     return res;
-}
-
-
-
-i64 local_task_get_anchor(TaskId id, i32 *is_ready) { return (i64)local_task_get_result_generic(id, is_ready); }
-Stat *local_task_get_stat(TaskId id, i32 *is_ready) { return local_task_get_result_generic(id, is_ready); }
-DataTaskResult *local_task_get_data(TaskId id, i32 *is_ready) { return local_task_get_result_generic(id, is_ready); }
-
-// TODO: group segments by type and use batching,
-//       and may be extract unref_segment(OperationId op, Segment *seg) to some function...
-void local_task_unref_segment(DataTaskResult *result) {
-    Operation op;
-    for (i64 i = 0; i < result->data_count; ++i) {
-        if (result->data[i].op != InvalidOperation) {
-            if (get_operation(result->data[i].op, &op) != GET_OPERATION_SUCCESS) {
-                panic();
-            }
-            const IOperation *iop = get_operation_type(op.type);
-            iop->unref(op.self, &result->data[i].seg, 1);
-        }
-    }
 }

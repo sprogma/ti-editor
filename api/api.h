@@ -162,14 +162,8 @@ STRUCT (TaskId) {
 #define IsValidTask(x) ((x).node != 0xFFFFFFFFFFFFFFFFull || (x).id != 0xFFFFFFFFFFFFFFFFull)
 #define InvalidTaskId ((TaskId){ .node = 0xFFFFFFFFFFFFFFFFull, .id = 0xFFFFFFFFFFFFFFFFull })
 
-STRUCT (RequestAnchor) {
-    OperationId op;
-    AnchorId base;
-    AnchorId request;
-};
-
-STRUCT (RequestStat) {
-    StatisticId type;
+STRUCT (RequestInfo) {
+    StatisticId request_type;
     u64 args_size;
     union {
         void *args_ptr;
@@ -177,36 +171,9 @@ STRUCT (RequestStat) {
     };
 };
 
-typedef enum {
-    RequestInfoType_Data,
-    RequestInfoType_Anchor,
-    RequestInfoType_Stat,
-} RequestInfoType;
-
-STRUCT (RequestInfo) {
-    RequestInfoType request_type;
-    union {
-        ReferenceRange data;
-        RequestAnchor anchor;
-        RequestStat stat;
-    };
-};
-
-
-STRUCT (DataTaskResult) {
-    ReferenceSegment *data;
-    i64 data_count;
-};
-
-// is ready returns 1 if task was really finished. owerwice res == NULL/0
-// signed distance
-CORE_API i64 task_get_anchor(TaskId id, i32 *is_ready);
+// is ready returns 1 if task was really finished. Overwice res == NULL/0
 // result of calc
-CORE_API Stat *task_get_stat(TaskId id, i32 *is_ready);
-// get data. op_id can be InvalidOperation in some cases - but that is not error.
-CORE_API DataTaskResult *task_get_data(TaskId id, i32 *is_ready);
-// safely frees remote and local segment from task_get_data
-CORE_API void task_unref_segment(DataTaskResult *result);
+CORE_API Stat *task_get_result(TaskId id, i32 *is_ready);
 
 typedef enum {
     TaskStateType_RunningLocal, // this is local task
