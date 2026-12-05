@@ -105,7 +105,7 @@ STRUCT (RequestStartTaskWithLock) {
 
 // initializate session of polling with send_run*
 static  void network_prepare_run_request(TaskId proxy_id, NetworkNode node, const RequestInfo *info, RequestStartTaskWithLock **out_req, u64 *out_req_size) {
-    i64 dyn_data_size = 0;    
+    i64 dyn_data_size = 0;
     if (info->request_type == RequestInfoType_Stat) {
         dyn_data_size += info->stat.args_size;
     }
@@ -118,7 +118,7 @@ static  void network_prepare_run_request(TaskId proxy_id, NetworkNode node, cons
     req->req.to_node = node;
     req->req.proxy = proxy_id;
     req->req.info = *info;
-    
+
     if (info->request_type == RequestInfoType_Stat) {
         memcpy(dyn_data, req->req.info.stat.args_ptr, req->req.info.stat.args_size);
         dyn_data += req->req.info.stat.args_size;
@@ -131,14 +131,14 @@ static  void network_prepare_run_request(TaskId proxy_id, NetworkNode node, cons
 
 void network_send_run_request(NetworkNode node, void *void_req, u64 req_size) {
     RequestStartTaskWithLock *req = void_req;
-    
+
     rwl_write(&req->lock);
-    
+
     // fill rest of fields required for sending
     random_bytes(&req->req.guid, sizeof(req->req.guid));
 
     send_to_node(node, (byte *)&req->req, req_size, false);
-    
+
     rwl_unwrite(&req->lock);
 }
 
@@ -178,17 +178,16 @@ void network_stop(TaskId id, u64 cancel_code) {
 }
 
 // lock 'task_update_result_lock' must be 'writed'
-void network_send_update_result_request(NetworkNode node, RequestUpdateTaskResult *req, u64 req_size) {    
+void network_send_update_result_request(RequestUpdateTaskResult *req, u64 req_size) {
     // fill rest of fields required for sending
     random_bytes(&req->guid, sizeof(req->guid));
 
-    printf("req->request_type = %lld [%lld]\n", req->request_type, UPDATE_TASK_RESULT);
-    send_to_node(node, (byte *)&req, req_size, false);
+    send_to_node(req->task.node, (byte *)req, req_size, false);
 }
 
 void network_on_ready_result_with_proxy(TaskId id, TaskId proxy, RequestInfoType result_type) {
     printf("network_on_ready_result_with_proxy: %lld:%lld -> proxy=%lld:%lld\n", id.node, id.id, proxy.node, proxy.id);
-    
+
     i32 is_ready = 0;
     void *raw_res = local_task_get_result_generic(id, &is_ready);
     assert(is_ready == 1);
@@ -216,7 +215,7 @@ void network_on_ready_result_with_proxy(TaskId id, TaskId proxy, RequestInfoType
     req->task = proxy;
     req->remote_task = id;
     req->result_type = result_type;
-    
+
     switch (result_type) {
         case RequestInfoType_Data: {
             DataTaskResult *res = raw_res;
@@ -232,10 +231,11 @@ void network_on_ready_result_with_proxy(TaskId id, TaskId proxy, RequestInfoType
         } break;
     }
 
+
     rwl_write(&ctx.task_update_result_lock);
-    hmputs(ctx.task_update_result, ((struct TaskUpdateResultKey){ .key = id, .req = (byte *)req, .req_size = req_size}));
-    
-    network_send_update_result_request(proxy.node, req, req_size);
+    Time now = get_time();
+    hmputs(ctx.task_update_result, ((struct TaskUpdateResultKey){ .key = id, .req = (byte *)req, .req_size = req_size, .last_send_time = now }));
+    network_send_update_result_request(req, req_size);
     rwl_unwrite(&ctx.task_update_result_lock);
 }
 
@@ -288,3 +288,41 @@ void task_unref_segment(DataTaskResult *result) {
     // free result structure
     free(result);
 }
+
+void network_tasks_worker_thread(void *arg) {
+    // TODO: may be have some config from arg
+    (void)arg;
+
+    Time retry_timeout = T_MS(200);
+    u64 cursor = 0;
+
+    while (true) {
+        bool sent = false;
+
+        rwl_write(&ctx.task_update_result_lock);
+        Time now = get_time();
+        u64 len = hmlen(ctx.task_update_result);
+
+        if (len != 0) {
+            for (u64 i = 0; i < len; i++) {
+                u64 idx = (cursor + i) % len;
+                if (now >= ctx.task_update_result[idx].last_send_time + retry_timeout) {
+                    ctx.task_update_result[idx].last_send_time = now;
+                    network_send_update_result_request(
+                        (RequestUpdateTaskResult *)ctx.task_update_result[idx].req,
+                        ctx.task_update_result[idx].req_size
+                    );
+
+                    cursor = (idx + 1) % len;
+                    sent = true;
+                    break;
+                }
+            }
+        }
+        rwl_unwrite(&ctx.task_update_result_lock);
+        if (!sent) {
+            mp_sleep(T_MS(25));
+        }
+    }
+}
+

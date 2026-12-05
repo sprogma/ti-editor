@@ -96,7 +96,7 @@ function Build-Target {
         } elseif (Test-Path $erf) {
             rm $erf
         }
-        
+
         $nocolor = $err -replace "\x1B\[[0-9;]*[a-zA-Z]"
         [pscustomobject]@{
             Source    = $n ?? "<unknown>"
@@ -108,7 +108,7 @@ function Build-Target {
             Skipped   = $false
         }
     }
-    
+
     $bad = $b | ? -Not Status | sort Source
     $wrn = $b | ? { $_.Errors -gt 0 -or $_.Warnings -gt 0 } | sort Source
     $es = $b | % Errors | measure -Sum | % Sum
@@ -131,10 +131,10 @@ function Build-Target {
         FailedTargets = $bad.Count
         SucceededTargets = ($b.Count - $bad.Count)
         ErrorCount = $es
-        WarningCount = $ws   
+        WarningCount = $ws
     }
 
-    $oldStats = Import-Clixml "$PSScriptRoot/obj/$Output.stat.xml" 2>$null
+    $oldStats = $(try {Import-Clixml "$PSScriptRoot/obj/$Output.stat.xml"} catch {})
     $stats | Export-Clixml "$PSScriptRoot/obj/$Output.stat.xml" -Depth 5
 
     function fmtdiff {

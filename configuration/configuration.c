@@ -13,13 +13,13 @@
 i64 init_systems(CoreConfig *cfg) {
     // simple init
     init_mp_subsystem();
-    
+
     init_task_subsystem();
-    
+
     u64 prefix;
     random_bytes(&prefix, sizeof(prefix));
     init_operation_subsystem((prefix << OPERATION_PREFIX_SHIFT) >> OPERATION_PREFIX_SHIFT, 0);
-    
+
     init_network_subsystem(cfg);
 
     // load all modules
@@ -37,8 +37,18 @@ i64 init_systems(CoreConfig *cfg) {
         i32 res = thread_create(&tid, worker_thread, NULL);
         assert(res == 0);
     }
+    {
+        thread_t tid;
+        i32 res = thread_create(&tid, remote_sender_worker_thread, NULL);
+        assert(res == 0);
+    }
+    {
+        thread_t tid;
+        i32 res = thread_create(&tid, network_tasks_worker_thread, NULL);
+        assert(res == 0);
+    }
 
     config_free(cfg);
-    
+
     return 0;
 }

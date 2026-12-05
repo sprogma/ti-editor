@@ -238,7 +238,7 @@ void init_remote_task(TaskId allocated_proxy_id, NetworkNode node, void *request
     };
 
     rwl_unread(&ctx.lock);
-    
+
     rwl_write(&ctx.remote_lock);
     arrput(ctx.remote, allocated_proxy_id);
     rwl_unwrite(&ctx.remote_lock);
@@ -260,11 +260,11 @@ void bind_remote_task(TaskId proxy, TaskId remote) {
 
     atomic_store_explicit(&task->state, TaskStateType_RunningRemote, memory_order_release);
     task->remote.ref_id = remote;
-    
+
     void *old_req = atomic_exchange_explicit(&task->remote.req_data, NULL, memory_order_acquire);
     if (old_req && old_req != REQ_BUF_TAKEN) {
         free(old_req);
-    }    
+    }
 
     rwl_unread(&ctx.lock);
 }
@@ -282,12 +282,12 @@ void local_proxy_set_result(TaskId id, void *res) {
 
     void *expected_res = NULL;
     if (atomic_compare_exchange_strong_explicit(&task->result, &expected_res, res, memory_order_release, memory_order_relaxed))
-    {     
+    {
         void *old_req = atomic_exchange_explicit(&task->remote.req_data, NULL, memory_order_acquire);
         if (old_req && old_req != REQ_BUF_TAKEN) {
             free(old_req);
         }
-        
+
         atomic_store_explicit(&task->state, TaskStateType_Finished, memory_order_release);
     } else {
         free(res);
@@ -454,7 +454,7 @@ void worker_thread(void *arg) {
 
 void check_and_send_remote_retry(Time timeout) {
     Time now = get_time();
-    
+
     TaskId to_retry[REMOTE_RETRY_BUDGET];
     i64 retry_count = 0;
 
@@ -470,7 +470,7 @@ void check_and_send_remote_retry(Time timeout) {
             arrdelswap(ctx.remote, i);
             continue;
         }
-        
+
         Task *task = &ctx.tasks[cell].task;
         if (atomic_load_explicit(&task->state, memory_order_relaxed) != TaskStateType_StartingRemote) {
             arrdelswap(ctx.remote, i);
@@ -542,7 +542,7 @@ void check_and_send_remote_retry(Time timeout) {
         Time send_time = get_time();
 
         rwl_read(&ctx.lock);
-        
+
         if (ctx.generations[cell] == GEN(id)) {
             Task *current_task = &ctx.tasks[cell].task;
             void *expected = REQ_BUF_TAKEN;
@@ -570,16 +570,16 @@ void remote_sender_worker_thread(void *arg) {
 
     while (true) {
         check_and_send_remote_retry(retry_timeout);
-        
+
         // push ready pending tasks, and send requests for pending remote tasks
-        
+
         // TODO: MAKE ANOTHER LOCK FOR PENDING, WHY DOES IT USE WRITE ON ctx.lock ????
 
         TaskId to_queue[256];
         u64 to_queue_size = 0;
 
         rwl_write(&ctx.lock);
-        
+
         i32 i = 0;
         while (i < ctx.pending_count) {
             TaskId id = ctx.pending[i];
@@ -616,15 +616,15 @@ void remote_sender_worker_thread(void *arg) {
                 panic();
             }
         }
-        
+
         rwl_unwrite(&ctx.lock);
-        
+
         mp_sleep(T_MS(50));
 
         for (u64 i = 0; i < to_queue_size; ++i) {
             enqueue_task(to_queue[i]);
         }
-        
+
     }
 }
 

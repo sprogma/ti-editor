@@ -125,6 +125,7 @@ extern struct NetworkContext {
         TaskId key;
         byte *req;
         i64 req_size;
+        Time last_send_time;
     } *task_update_result;
 } network_ctx;
 
