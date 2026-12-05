@@ -21,4 +21,17 @@
     _a < _b ? _a : _b;          \
 })
 
+#define ARRLEN(arr) ( \
+    sizeof(arr) / sizeof((arr)[0]) + \
+    sizeof(struct { \
+        _Static_assert( \
+            !__builtin_types_compatible_p(__typeof__(arr), __typeof__(&(arr)[0])), \
+            "ARRLEN: expected a static array, not a pointer" \
+        ); \
+        int _; \
+    }) * 0 \
+)
+
+    
+
 #endif // DS_H

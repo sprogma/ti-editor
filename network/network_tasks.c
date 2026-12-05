@@ -92,70 +92,77 @@ static void *local_request_completer(void *arg) {
     }
 }
 
-void network_local_run(TaskId *dest, const RequestInfo *info, i64 info_count) {
-    // start local tasks
-    for (u64 i = 0; i < info_count; ++i) {
-        RequestInfo *copy = malloc(sizeof(*copy));
-        *copy = info[i];
-        dest[i] = start_local_task(local_request_completer, copy, 1);
-    }
+static void network_local_run(TaskId *dest, const RequestInfo *info) {
+    RequestInfo *copy = malloc(sizeof(*copy));
+    *copy = *info;
+    *dest = start_local_task(local_request_completer, copy, 1);
 }
 
-void network_send_run(NetworkNode node, TaskId *dest, const RequestInfo *info, i64 info_count, Guid *guid, Guid *task_guid) {
+STRUCT (RequestStartTaskWithLock) {
+    rwlock lock;
+    RequestStartTask req;
+};
 
-    u64 total_arg_sizes = 0;
-    for (i64 i = 0; i < info_count; ++i) {
-        if (info[i].request_type == RequestInfoType_Stat) {
-            total_arg_sizes += info[i].stat.args_size;
-        }
+// initializate session of polling with send_run*
+static  void network_prepare_run_request(TaskId proxy_id, NetworkNode node, const RequestInfo *info, RequestStartTaskWithLock **out_req, u64 *out_req_size) {
+    i64 dyn_data_size = 0;    
+    if (info->request_type == RequestInfoType_Stat) {
+        dyn_data_size += info->args_size;
+    }
+    RequestStartTaskWithLock *req = malloc(sizeof(*req) + dyn_data_size);
+    byte *dyn_data = (byte *)req + sizeof(*req);
+
+    rwl_init(&req->lock);
+    req->req.request_type = START_TASK;
+    // req->guid will be initializated futher, before sending.
+    req->req.to_node = node;
+    req->req.proxy = proxy_id;
+    req->req.info = *info;
+    
+    if (info->request_type == RequestInfoType_Stat) {
+        memcpy(dyn_data, req->req.info.stat.args_ptr, req->req.info.stat.args_size);
+        dyn_data += req->req.info.stat.args_size;
+        req->req.info.stat.args_offset = 0;
     }
 
-    u64 total_info_sizes = sizeof(*info) * info_count;
-    u64 req_size = sizeof(RequestStartTask) + total_info_sizes + total_arg_sizes;
-    RequestStartTask *req = malloc(req_size);
-    req->request_type = START_TASK;
-    req->guid = *guid;
-    req->task_guid = *task_guid;
-    req->to_node = node;
-    req->from_node = ctx.self_id;
-    req->info_count = info_count;
+    *out_req = req;
+    *out_req_size = sizeof(*req) + dyn_data_size;
+}
 
-    byte *send_body = (byte *)req + sizeof(*req);
-    byte *data_base = send_body + total_info_sizes;
-    memcpy(req->info, info, sizeof(*req->info) * info_count);
+void network_send_run_request(NetworkNode node, void *void_req, u64 req_size) {
+    RequestStartTaskWithLock *req = void_req;
+    
+    rwl_write(&req->lock);
+    
+    // fill rest of fields required for sending
+    random_bytes(&req->req.guid, sizeof(req->req.guid));
 
-    for (i64 i = 0; i < info_count; ++i) {
-        if (req->info[i].request_type == RequestInfoType_Stat) {
-            i64 size = req->info[i].stat.args_size;
-            memcpy(data_base, req->info[i].stat.args_ptr, size);
-            req->info[i].stat.args_offset = data_base - (byte *)req;
-            data_base += size;
-        }
-    }
+    send_to_node(node, (byte *)&req->req, req_size);
+    
+    rwl_unwrite(&req->lock);
+}
 
-    rwl_write(&ctx.task_lock);
-    hmput(ctx.task_events, req->task_guid, req);
-    rwl_unwrite(&ctx.task_lock);
+static void network_run_remote_task(NetworkNode node, const RequestInfo *info) {
+    // init proxy as local task
+    TaskId proxy = start_proxy();
+    RequestStartTaskWithLock *req;
+    u64 req_size;
+    network_prepare_run_request(proxy, node, info, &req, &req_size);
+    init_remote_task(proxy, node, req, req_size, InvalidTaskId);
 
-    // create local tasks
-    for (i64 i = 0; i < info_count; ++i) {
-        dest[i] = start_remote_task(node);
-    }
-
-    send_to_node(node, (byte *)req, req_size, false);
+    // send request first time.
+    network_send_run_request(req, req_size);
 }
 
 void network_run(NetworkNode node, TaskId *dest, const RequestInfo *info, i64 info_count) {
     if (node == ctx.self_id) {
-        network_local_run(dest, info, info_count);
+        for (u64 i = 0; i < info_count; ++i) {
+            network_local_run(dest + i, info + i);
+        }
     } else {
-        Guid guid, task_guid;
-
-        random_bytes(&guid, sizeof(guid));
-        random_bytes(&task_guid, sizeof(task_guid));
-
-        has_or_remember_guid(guid);
-        network_send_run(node, dest, info, info_count, &guid, &task_guid);
+        for (i64 i = 0; i < info_count; ++i) {
+            network_run_remote_task(node, dest + i, info + i);
+        }
     }
 }
 
@@ -163,7 +170,7 @@ void network_stop(TaskId id, u64 cancel_code) {
     if (id.node == ctx.self_id) {
         stop_local_task(id, cancel_code);
     } else {
-        printf("Network tasks are unsupported\n");
+        printf("Stopping network tasks is unsupported\n");
         panic();
     }
 }

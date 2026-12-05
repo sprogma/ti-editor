@@ -48,55 +48,6 @@ static void unregister_peer(Peer *peer) {
     rwl_unwrite(&ctx.peers_lock);
 }
 
-static void stream_send_raw(HQUIC stream, const void *data, u32 len, bool fin) {
-    send_ctx_t *sctx = malloc(sizeof(send_ctx_t) + len);
-    if (!sctx) return;
-
-    memcpy(sctx->data, data, len);
-    sctx->quic_buf.Buffer = (uint8_t *)sctx->data;
-    sctx->quic_buf.Length = len;
-
-    QUIC_SEND_FLAGS flags = fin ? QUIC_SEND_FLAG_FIN : QUIC_SEND_FLAG_NONE;
-    QUIC_STATUS status = ctx.api->StreamSend(stream, &sctx->quic_buf, 1, flags, sctx);
-    if (QUIC_FAILED(status)) {
-        printf("[Net] StreamSend failed: 0x%lx\n", (unsigned long)status);
-        free(sctx);
-    }
-}
-
-static QUIC_STATUS QUIC_API stream_callback(HQUIC stream, void *context, QUIC_STREAM_EVENT *event) {
-    Peer *peer = (Peer *)context;
-
-    switch (event->Type) {
-        case QUIC_STREAM_EVENT_RECEIVE: {
-            for (u32 i = 0; i < event->RECEIVE.BufferCount; ++i) {
-                const QUIC_BUFFER *buf = &event->RECEIVE.Buffers[i];
-                printf("[Net][%s] Recv (%u bytes): %.*s\n",
-                       peer->is_incoming ? "IN" : "OUT",
-                       buf->Length, buf->Length, (const char *)buf->Buffer);
-
-                if (peer->is_incoming) {
-                    bool is_fin = (event->RECEIVE.Flags & QUIC_RECEIVE_FLAG_FIN) &&
-                                  (i == event->RECEIVE.BufferCount - 1);
-                    stream_send_raw(stream, buf->Buffer, buf->Length, is_fin);
-                }
-            }
-            break;
-        }
-        case QUIC_STREAM_EVENT_SEND_COMPLETE: {
-            free(event->SEND_COMPLETE.ClientContext);
-            break;
-        }
-        case QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE: {
-            ctx.api->StreamClose(stream);
-            break;
-        }
-        default:
-            break;
-    }
-    return QUIC_STATUS_SUCCESS;
-}
-
 // graceful -> wait for 100% data received (FIN)
 void close_channel(Channel *ch, bool graceful) {
     if (!ctx.api || !ch || !ch->stream) {
@@ -306,7 +257,7 @@ i32 init_network_subsystem(CoreConfig *cfg) {
     ctx.guid_expiration_period = T_MS(get_one_int(cfg, "net.guid_expiration_ms", 10000));
     rwl_init(&ctx.guid_lock);
 
-    ctx.stat_running = 1;
+    atomic_init(&ctx.stat_running, 1);
     ctx.stat.idle_power = -1.0;
     ctx.stat.free_ram = -1;
     ctx.stat.free_disk = -1;
@@ -714,8 +665,9 @@ void unref_peer(Peer *peer) {
         } else {
             printf("Free peer ???NAT???\n");
         }
-        if (atomic_load(&peer->ctrl_stream)) {
-            unref_channel(peer->ctrl_stream);
+        Channel *ctrl_stream = atomic_load_explicit(&peer->ctrl_stream, memory_order_acquire);
+        if (ctrl_stream) {
+            unref_channel(ctrl_stream);
             atomic_store_explicit(&peer->ctrl_stream, NULL, memory_order_relaxed);
         }
         // TODO: free peer
@@ -754,9 +706,9 @@ void unref_channel(Channel *ch) {
         printf("Free channel [peer=%lld]\n", ch->peer->id);
         // TODO: free channel
         // TODO: before freeing we need to implement ref/unref in all places where channel is used, from begining to it's end...
-        if (ch->peer && ch->peer->ctrl_stream == ch) {
-            // TODO: make this atomic, or guarantee +1 from peer to it's ctrl_stream?
-            ch->peer->ctrl_stream = NULL;
+        if (ch->peer) {
+            Channel *expected_ch = ch;
+            atomic_compare_exchange_strong_explicit(&ch->peer->ctrl_stream, &expected_ch, NULL, memory_order_acquire, memory_order_relaxed);
         }
         if (ch->stream) {
             ctx.api->StreamClose(ch->stream);

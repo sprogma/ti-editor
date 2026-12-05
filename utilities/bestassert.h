@@ -444,7 +444,7 @@ bestassert_action_t bestassert_handle(
     printf(BA_RED "========================================================================================\n" BA_RESET);
     printf(BA_RED "                               %s\n" BA_RESET, signal_name ? "< < signal caught > >" : "< < assertion occurred > >");
     printf(BA_RED "========================================================================================\n" BA_RESET);
-    if (ba_details && ba_details[0]) {
+    if (ba_details[0]) {
         printf("%s", ba_details);
         printf(BA_RED "========================================================================================\n" BA_RESET);
     }

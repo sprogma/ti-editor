@@ -139,18 +139,22 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
             net_log("%s:START_TASK to_node=%lld proxy_id=%lld:%lld", v, msg->to_node, msg->proxy.node, msg->proxy.id);
 
             if (msg->to_node == ctx.self_id) {
-                if (msg->info.request_type == RequestInfoType_Stat) {
-                    msg->info.args_ptr = msg->data;
+                // create copy to be fine-aligned
+                RequestInfo info = msg->info;
+                if (info.request_type == RequestInfoType_Stat) {
+                    info.stat.args_ptr = msg->data + info.stat.args_offset;
                 }
-                // now msg->info is fully prepared local info
+                // now info is fully prepared local info
                 AnswerStartTask ans;
                 ans.request_type = START_TASK | ANSWER_MASK;
-                init_random(&ans.guid, sizeof(ans.guid));
+                random_bytes(&ans.guid, sizeof(ans.guid));
                 ans.task = msg->proxy;
 
-                network_local_run(&ans.new_remote, &msg->info, 1);
+                TaskId new_id = InvalidTaskId;
+                network_local_run(&new_id, &info, 1);
+                ans.new_remote = new_id; // because ans.new_remote could be unaligned
 
-                send_to_node(ans->to_node, (byte *)ans, ans_size, true);
+                send_to_node(ans.task.node, (byte *)&ans, sizeof(ans), true);
             } else {
                 // retransmit request without changes
                 send_to_node(msg->to_node, data, len, false);
@@ -162,7 +166,7 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
                 return;
             }
 
-            net_log("%s:START_TASK:ANSWER to_node=%lld total_tasks=%lld", v, msg->to_node, msg->tasks_count);
+            net_log("%s:START_TASK:ANSWER to_node=%lld result_id=%lld:%lld", v, msg->task.node, msg->task.new_remote.node, msg->task.new_remote.id);
 
             if (msg->task.node == ctx.self_id) {
                 bind_remote_task(msg->task, msg->new_remote);
@@ -177,9 +181,9 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
                 return;
             }
 
-            net_log("%s:GET_TASK_RESULT: proxy=%lld:%lld, res_type=%lld\n", v, msg->task.node, msg->task.id, msg->result_type);
+            net_log("%s:GET_TASK_RESULT: proxy=%lld:%lld, res_type=%lld", v, msg->task.node, msg->task.id, msg->result_type);
 
-            if (msg->task.node == ctx.self_id) {
+            if (msg->task.node == ctx.self_id) {            
                 u64 data_size = len - sizeof(*msg);
                 switch (msg->result_type) {
                     case RequestInfoType_Data: {
@@ -203,6 +207,12 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
                         panic();
                     } break;
                 }
+
+                // send ACK
+                AnswerRequestUpdateTaskResult ans;
+                ans.requset_type = UPDATE_TASK_RESULT | ANSWER_MASK;
+                random_bytes(&ans.guid, sizeof(ans.guid));
+                ans.ack_task = msg->remote_task;
             } else {
                 send_to_node(msg->task.node, data, len, true);
             }
@@ -216,7 +226,16 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
             net_log("%s:GET_TASK_RESULT:ANSWER ack_task=%lld:%lld\n", v, msg->ack_task.node, msg->ack_task.id);
 
             if (msg->ack_task.node == ctx.self_id) {
-                ...
+                // free value inside 'task_update_result' buffer
+                
+                rwl_write(&ctx.task_update_result_lock);
+                i64 pos = hmgeti(ctx.task_update_result, msg->ack_task);
+                if (pos != -1) {
+                    free(ctx.task_update_result[pos].req);
+                }
+                hmdel(ctx.task_update_result, msg->ack_task);
+                rwl_unwrite(&ctx.task_update_result_lock);
+
             } else {
                 send_to_node(msg->ack_task.node, data, len, true);
             }

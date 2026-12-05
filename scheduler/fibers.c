@@ -42,6 +42,7 @@ static void internal_fiber_init(FiberInfo *f, void *stack_mem, size_t stack_size
 
 // stack_mem = NULLPTR = allocate dynamic stack
 i32 fiber_init(FiberInfo *fib, void *stack_mem, size_t stack_size, TaskFunction fn, void *arg) {
+    atomic_init(&fib->pending_cancellation, 0);
 
     if (stack_mem == NULL) {
         stack_size = 64 * STACK_PAGE_SIZE;
@@ -68,7 +69,6 @@ i32 fiber_init(FiberInfo *fib, void *stack_mem, size_t stack_size, TaskFunction 
 
     assert(stack_size > 128);
 
-
     internal_fiber_init(fib, stack_mem, stack_size, fn, arg);
 
     return 0;
@@ -85,5 +85,5 @@ void fiber_deinit(FiberInfo *fib) {
 }
 
 void fiber_cancel(FiberInfo *fib, u64 cancel_code) {
-    fib->pending_cancellation = cancel_code;
+    atomic_store_explicit(&fib->pending_cancellation, cancel_code, memory_order_release);
 }

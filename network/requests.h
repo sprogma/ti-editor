@@ -50,7 +50,7 @@ REQUEST (RequestStartTask) { // TODO: move to new stream if size is big
 
     TaskId proxy; // task id on 'from_node', to set result into
     RequestInfo info; // TODO: pack data, instead of union
-    byte[] data; // buffer for offsets inside 'info'
+    byte data[]; // buffer for offsets inside 'info'
 };
 
 CONTROL_STREAM REQUEST (AnswerStartTask) {
@@ -66,8 +66,9 @@ CONTROL_STREAM REQUEST (RequestUpdateTaskResult) {
     Guid guid;
 
     TaskId task; // from 'proxy' field of RequestStartTask
+    TaskId remote_task; // 'remote' task id, to which send ack
     RequestInfoType result_type;
-    byte[] data;
+    byte data[];
 };
 
 REQUEST (AnswerRequestUpdateTaskResult) {

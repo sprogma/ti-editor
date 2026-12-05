@@ -41,6 +41,7 @@ function Build-Target {
         $n = rvpa $_ -RelativeBasePath $using:PSScriptRoot -Relative | % { $_ -replace "^\.(/|\\)" }
         $dst = "$using:PSScriptRoot/obj/$n.o"
         $dep = "$using:PSScriptRoot/obj/$n.d"
+        $erf = "$using:PSScriptRoot/obj/$n.e"
         $ext = [System.IO.Path]::GetExtension($n).ToLower()
 
         $needBuild = $true
@@ -64,13 +65,16 @@ function Build-Target {
 
         if (!$needBuild) {
             Write-Host "skip  $n -> obj/$n.o" -Fore yellow
+            $cachedErr = (Test-Path $erf) ? (gc $erf -Raw) : ""
+            $nocolor = $cachedErr -replace "\x1B\[[0-9;]*[a-zA-Z]"
+            $wCount = $nocolor | sls "warning:" -AllMatches | % Matches | measure | % Count
             return [pscustomobject]@{
                 Source    = $n ?? "<unknown>"
                 Name      = $dst
                 Status    = $true
                 Errors    = 0
-                Warnings  = 0
-                ErrorText = ""
+                Warnings  = $wCount
+                ErrorText = $cachedErr
                 Skipped   = $true
             }
         }
@@ -86,6 +90,13 @@ function Build-Target {
         }
 
         if ($res | ? { ${_}?.Trim() }) { $res | % { Write-Host $_ } }
+
+        if ($err | ? { "$_"?.Trim() }) {
+            $err | Set-Content $erf
+        } elseif (Test-Path $erf) {
+            rm $erf
+        }
+        
         $nocolor = $err -replace "\x1B\[[0-9;]*[a-zA-Z]"
         [pscustomobject]@{
             Source    = $n ?? "<unknown>"
@@ -97,16 +108,18 @@ function Build-Target {
             Skipped   = $false
         }
     }
+    
+    $bad = $b | ? -Not Status | sort Source
+    $wrn = $b | ? { $_.Errors -gt 0 -or $_.Warnings -gt 0 } | sort Source
+    $es = $b | % Errors | measure -Sum | % Sum
+    $ws = $b | % Warnings | measure -Sum | % Sum
 
-    $bad = $b | ? -Not Status
-    $es = $bad | % Errors | measure -Sum | % Sum
-    $ws = $bad | % Warnings | measure -Sum | % Sum
-
-    if ($bad) {
-        Write-Host "`nError details:`n`n"
-        $bad | % {
+    if ($wrn) {
+        Write-Host "`nDiagnostics:`n`n"
+        $wrn | % {
             $n = rvpa $_.Source -RelativeBasePath $PSScriptRoot -Relative | % {$_ -replace "^\.(/|\\)"}
-            Write-Host "---- in file '$n' $($_.Errors) errors, $($_.Warnings) warnings:" -Fore red
+            $color = $_.Errors -gt 0 ? "Red" : "Yellow"
+            Write-Host "---- in file '$n' $($_.Errors) errors, $($_.Warnings) warnings:" -Fore $color
             Write-Host ($_.ErrorText -join "`n")
             Write-Host "`n"
         }
@@ -127,6 +140,18 @@ function Build-Target {
             $n = rvpa $_.Source -RelativeBasePath $PSScriptRoot -Relative | % {$_ -replace "^\.(/|\\)"}
             Write-Host "* $n [$($_.Errors) errors, $($_.Warnings) warnings]"
         }
+    }
+    $own = $wrn | ? { $_ -notin $bad }
+    if ($own) {
+        Write-Host "Warning files: [see warning details above]"
+        $own | % {
+            $n = rvpa $_.Source -RelativeBasePath $PSScriptRoot -Relative | % {$_ -replace "^\.(/|\\)"}
+            Write-Host "* $n [$($_.Warnings) warnings]"
+        }
+    }
+
+    if ($bad) {
+        Write-Host "Linking $Output skipped" -Fore red
         return $false
     }
 

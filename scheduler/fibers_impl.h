@@ -51,7 +51,7 @@ i32 fiber_init(FiberInfo *fib, void *stack_mem, size_t stack_size, TaskFunction 
 void fiber_deinit(FiberInfo *fib);
 
 // cancel_cose must be non zero
-void fiber_cancel(FiberInfo *f, u64 cancel_code);
+void fiber_cancel(FiberInfo *fib, u64 cancel_code);
 
 void internal_fiber_on_return_jump(void);
 void internal_fiber_resume(void *target_rsp);

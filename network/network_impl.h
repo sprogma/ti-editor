@@ -120,23 +120,12 @@ extern struct NetworkContext {
     } *task_events;
     rwlock task_lock;
 
-    struct TaskResult {
+    rwlock task_update_result_lock;
+    struct TaskUpdateResultKey {
         TaskId key;
-        void *value; // need to be freed
-    } *task_results;
-    rwlock task_results_lock;
-    struct TaskResultRequest {
-        // TODO: make timeout to free memory of broken tasks
-        TaskId key;
-        Time last_send_time;
-    } *task_result_requests;
-    rwlock task_result_requests_lock;
-    struct TaskResultAck {
-        // TODO: make timeout to free memory of broken tasks
-        TaskId key;
-    } *task_result_acks;
-    rwlock task_result_acks_lock;
-
+        byte *req;
+        i64 req_size;
+    } *task_update_result;
 } network_ctx;
 
 void shutdown_network_subsystem(void);

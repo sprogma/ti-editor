@@ -1,6 +1,7 @@
 *.exe
 *.o
 *.d
+*.e
 *.pdb
 *.dll
 *.exp
