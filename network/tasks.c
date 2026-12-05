@@ -703,8 +703,9 @@ void unref_channel(Channel *ch) {
     if (atomic_fetch_sub_explicit(&ch->refcount, 1, memory_order_release) == 1) {
         atomic_thread_fence(memory_order_acquire);
 
-        printf("Free channel [peer=%lld]\n", ch->peer->id);
-        // TODO: free channel
+        // printf("Free channel [peer=%lld]\n", ch->peer->id);
+        
+        // TODO: correctly free channel
         // TODO: before freeing we need to implement ref/unref in all places where channel is used, from begining to it's end...
         if (ch->peer) {
             Channel *expected_ch = ch;

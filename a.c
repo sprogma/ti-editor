@@ -57,8 +57,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < res3; ++i) {
         if (data[i].op == InvalidOperation) {
             u64 siz = data[i].seg.size;
-            byte *txt = data[i].seg.data;
-            printf("res[%d] = <%.*s>\n", i, (int)siz, (char *)txt);
+            const byte *txt = data[i].seg.data;
+            printf("res[%d] = <%.*s>\n", i, (int)siz, (const char *)txt);
         } else {
             printf("res[%d] = [REF: op=%lld range=%lld %lld : %lld %lld]\n",
                     i, data[i].ref.op, data[i].ref.range.l.anchor, data[i].ref.range.l.offset, data[i].ref.range.r.anchor, data[i].ref.range.r.offset);
@@ -94,6 +94,7 @@ int main(int argc, char **argv) {
 
     TaskId tsk[3];
 
+    printf("Self id: %lld\n", network_get_self());
     network_run(network_get_self(), tsk, rq, 3);
     assert(IsValidTask(tsk[0]));
     assert(IsValidTask(tsk[1]));
@@ -470,7 +471,7 @@ static char *cmd_connect(char **args, u64 argc) {
             .port = target_port
         }
     };
-    printf("Connecting to 127.0.0.1:%u...\n", target_port);
+    printf("Connecting to 127.0.0.1:%lld...\n", target_port);
     if (network_open_connection(&addr) != 0) {
         printf("[ED] Failed to start connection\n");
     }
@@ -513,7 +514,7 @@ static char *cmd_at(char **args, u64 argc) {
         return buf;
     }
     buf[0] = '\0';
-    strncat(buf, args[id], sizeof(buf));
+    strncat(buf, args[id], sizeof(buf) - strlen(buf) - 1);
     return buf;
 bad:
     printf("at: wrong usage [index is int not given]\n");
@@ -780,7 +781,6 @@ static void eval_expr(char *expr, char *out, size_t out_sz) {
         char *b = strchr(expr, '\t');
         char *end = a ? a : b;
         char buf[256] = {};
-        bool ok = false;
         memcpy(buf, expr, end - expr);
         if (shgeti(g_cmds, buf) == -1) {
             printf("Unknown command: %s\n", buf);

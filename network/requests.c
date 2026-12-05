@@ -151,7 +151,7 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
                 ans.task = msg->proxy;
 
                 TaskId new_id = InvalidTaskId;
-                network_local_run(&new_id, &info, 1);
+                network_local_run(&new_id, &info, msg->proxy);
                 ans.new_remote = new_id; // because ans.new_remote could be unaligned
 
                 send_to_node(ans.task.node, (byte *)&ans, sizeof(ans), true);
@@ -166,7 +166,7 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
                 return;
             }
 
-            net_log("%s:START_TASK:ANSWER to_node=%lld result_id=%lld:%lld", v, msg->task.node, msg->task.new_remote.node, msg->task.new_remote.id);
+            net_log("%s:START_TASK:ANSWER to_node=%lld result_id=%lld:%lld", v, msg->task.node, msg->new_remote.node, msg->new_remote.id);
 
             if (msg->task.node == ctx.self_id) {
                 bind_remote_task(msg->task, msg->new_remote);
@@ -187,22 +187,30 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
                 u64 data_size = len - sizeof(*msg);
                 switch (msg->result_type) {
                     case RequestInfoType_Data: {
+                        i64 elements_count = data_size / sizeof(ReferenceSegment);
                         // packed structure: header + data in one buffer
-                        DataTaskResult *res = malloc(data_size);
-                        memcpy(res, msg->data, data_size);
-                        res->data = (byte *)res + sizeof(*res);
-                        local_proxy_set_result(msg->task, res, data_size);
+                        STRUCT (Layout) { // use for alignment
+                            DataTaskResult res;
+                            ReferenceSegment data[];
+                        };
+                        size_t total_size = offsetof(Layout, data) + elements_count * sizeof(ReferenceSegment);
+                        struct Layout *mem = malloc(total_size);
+                        DataTaskResult *res = &mem->res;
+                        res->data = mem->data;
+                        res->data_count = elements_count;
+                        memcpy(res->data, msg->data, data_size);
+                        local_proxy_set_result(msg->task, res);
                     } break;
                     case RequestInfoType_Anchor: {
                         i64 res = 0;
                         assert(data_size == sizeof(res));
                         memcpy(&res, msg->data, data_size);
-                        local_proxy_set_result(msg->task, res, data_size);
+                        local_proxy_set_result(msg->task, (void *)res);
                     } break;
                     case RequestInfoType_Stat: {
                         Stat *res = malloc(data_size);
                         memcpy(res, msg->data, data_size);
-                        local_proxy_set_result(msg->task, res, data_size);
+                        local_proxy_set_result(msg->task, res);
                         printf("Not implemented; stats\n");
                         panic();
                     } break;
@@ -210,7 +218,7 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
 
                 // send ACK
                 AnswerRequestUpdateTaskResult ans;
-                ans.requset_type = UPDATE_TASK_RESULT | ANSWER_MASK;
+                ans.request_type = UPDATE_TASK_RESULT | ANSWER_MASK;
                 random_bytes(&ans.guid, sizeof(ans.guid));
                 ans.ack_task = msg->remote_task;
             } else {

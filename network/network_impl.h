@@ -153,7 +153,7 @@ void send_request_operation(OperationId op_id, byte guid[16]);
 void share_statistic_worker(void *arg);
 bool send_to_peer(Peer *peer, const byte *req, u64 req_size, bool use_control_stream);
 void send_to_node(NetworkNode node, const byte *req, u64 req_size, bool use_control_stream);
-void network_local_run(TaskId *dest, const RequestInfo *info, i64 info_count);
+void network_local_run(TaskId *dest, const RequestInfo *info, TaskId proxy_id);
 
 bool has_or_remember_guid(Guid value);
 

@@ -2,6 +2,7 @@
 
 #include <mp.h>
 #include <bestassert.h>
+#include <network.h>
 
 _Thread_local WorkerContext tls_worker;
 
@@ -11,11 +12,8 @@ _Thread_local WorkerContext tls_worker;
 
 #define REQ_BUF_TAKEN ((void *)1)
 
-static inline TaskId task_id_make(u32 network_node, u32 cell, u32 gen) {
+static inline TaskId task_id_make(u64 network_node, u32 cell, u32 gen) {
     return (TaskId){ .node = network_node, .id = (((u64)cell) << 32) | gen };
-}
-static inline bool is_runnable(TaskStateType state) {
-    return state == TaskStateType_RunningLocal;
 }
 
 STRUCT (Task) {
@@ -30,6 +28,7 @@ STRUCT (Task) {
 
     // proxy is allowed for all types of tasks
     TaskId proxy_id;
+    RequestInfoType type;
 
     union {
         struct {
@@ -42,6 +41,7 @@ STRUCT (Task) {
         } local;
         struct {
             NetworkNode node;
+            TaskId ref_id;
             Time last_send_time;
             u64 retry_count;
             _Atomic (void *) req_data;
@@ -172,7 +172,7 @@ static void enqueue_task(TaskId id) {
     rwl_unwrite(&ctx.lock);
 }
 
-TaskId start_local_task(TaskFunction fn, void *arg, i64 priority, TaskId proxy_id) {
+TaskId start_local_task(TaskFunction fn, void *arg, i64 priority, TaskId proxy_id, RequestInfoType task_type) {
     TaskId id = alloc_task(priority);
 
     rwl_read(&ctx.lock);
@@ -210,7 +210,7 @@ TaskId start_proxy() {
     return alloc_task(0);
 }
 
-void init_remote_task(TaskId allocated_proxy_id, NetworkNode node, void *request, u64 request_size, TaskId remote_proxy_id) {
+void init_remote_task(TaskId allocated_proxy_id, NetworkNode node, void *request, u64 request_size, TaskId remote_proxy_id, RequestInfoType task_type) {
     rwl_read(&ctx.lock);
 
     Time now = get_time();
@@ -226,6 +226,7 @@ void init_remote_task(TaskId allocated_proxy_id, NetworkNode node, void *request
         .t_execution_self = 0,
         .t_execution_wait = 0,
         .proxy_id = remote_proxy_id,
+        .type = task_type,
         .remote = {
             .ref_id = InvalidTaskId,
             .node = node,
@@ -242,19 +243,18 @@ void init_remote_task(TaskId allocated_proxy_id, NetworkNode node, void *request
     arrput(ctx.remote, allocated_proxy_id);
     rwl_unwrite(&ctx.remote_lock);
 
-    printf("Task %lld:%lld is pending from node %lld\n", id.node, id.id, node);
-    return id;
+    printf("Task %lld:%lld is pending from node %lld\n", allocated_proxy_id.node, allocated_proxy_id.id, node);
 }
 
 void bind_remote_task(TaskId proxy, TaskId remote) {
     rwl_read(&ctx.lock);
 
-    if (ctx.generations[CELL(id)] != GEN(id)) {
+    if (ctx.generations[CELL(proxy)] != GEN(proxy)) {
         rwl_unread(&ctx.lock);
         return;
     }
 
-    Task *task = &ctx.tasks[CELL(proxy)];
+    Task *task = &ctx.tasks[CELL(proxy)].task;
 
     assert(task->remote.node == remote.node);
 
@@ -269,7 +269,7 @@ void bind_remote_task(TaskId proxy, TaskId remote) {
     rwl_unread(&ctx.lock);
 }
 
-void local_proxy_set_result(TaskId id, void *res, i64 res_size) {
+void local_proxy_set_result(TaskId id, void *res) {
     rwl_read(&ctx.lock);
 
     if (ctx.generations[CELL(id)] != GEN(id)) {
@@ -278,7 +278,7 @@ void local_proxy_set_result(TaskId id, void *res, i64 res_size) {
         return;
     }
 
-    Task *task = &ctx.tasks[CELL(id)];
+    Task *task = &ctx.tasks[CELL(id)].task;
 
     void *expected_res = NULL;
     if (atomic_compare_exchange_strong_explicit(&task->result, &expected_res, res, memory_order_release, memory_order_relaxed))
@@ -306,7 +306,7 @@ void stop_local_task(TaskId id, u64 code) {
     i64 cell = CELL(id);
     if (ctx.generations[cell] == GEN(id)) {
         Task *task = &ctx.tasks[cell].task;
-        fiber_cancel(&task->local.fiber, code);
+        fiber_cancel(task->local.fiber, code);
     }
 
     rwl_unread(&ctx.lock);
@@ -330,7 +330,7 @@ static void scheduler_next_fiber(TaskId *out_id, FiberInfo **out_fib) {
         i64 cell = CELL(id);
         assert(ctx.generations[cell] == GEN(id));
 
-        fib = ctx.tasks[cell].task.fiber;
+        fib = ctx.tasks[cell].task.local.fiber;
 
         Time now = get_time();
         Time prev_event = atomic_exchange_explicit(&ctx.tasks[cell].task.t_last_event_time, now, memory_order_relaxed);
@@ -386,16 +386,22 @@ void internal_fiber_on_return_c(void *res) {
     // fiber was finished
     assert(IsValidTask(tls_worker.current_id));
 
-    printf("Task %lld:%lld was finished\n", tls_worker.current_id.node, tls_worker.current_id.id);
-
     rwl_read(&ctx.lock);
     i64 current_cell = CELL(tls_worker.current_id);
     Task *task = &ctx.tasks[current_cell].task;
-    task->fiber = NULL;
+    task->local.fiber = NULL;
+    TaskId proxy = task->proxy_id;
+    RequestInfoType task_type = task->type;
     atomic_store_explicit(&task->result, res, memory_order_relaxed);
     atomic_store_explicit(&task->state, TaskStateType_Finished, memory_order_release);
     tls_worker.finish_current = true;
     rwl_unread(&ctx.lock);
+
+    printf("Task %lld:%lld was finished [proxy = %lld:%lld]\n", tls_worker.current_id.node, tls_worker.current_id.id, proxy.node, proxy.id);
+
+    if (IsValidTask(proxy)) {
+        network_on_ready_result_with_proxy(tls_worker.current_id, proxy, task_type);
+    }
 
     tls_worker.current_id = InvalidTaskId;
 
@@ -460,10 +466,13 @@ void check_and_send_remote_retry(Time timeout) {
         TaskId id = ctx.remote[i];
         i64 cell = CELL(id);
 
-        bool is_alive = (cell < ctx.capacity && ctx.generations[cell] == GEN(id));
-        Task *task = is_alive ? &ctx.tasks[cell].task : NULL;
-
-        if (!is_alive || atomic_load_explicit(&task->state, memory_order_relaxed) != TaskStateType_StartingRemote) {
+        if (ctx.generations[cell] != GEN(id)) {
+            arrdelswap(ctx.remote, i);
+            continue;
+        }
+        
+        Task *task = &ctx.tasks[cell].task;
+        if (atomic_load_explicit(&task->state, memory_order_relaxed) != TaskStateType_StartingRemote) {
             arrdelswap(ctx.remote, i);
             continue;
         }
@@ -485,7 +494,7 @@ void check_and_send_remote_retry(Time timeout) {
 
         rwl_read(&ctx.lock);
 
-        if (cell >= ctx.capacity || ctx.generations[cell] != GEN(id)) {
+        if (ctx.generations[cell] != GEN(id)) {
             rwl_unread(&ctx.lock);
             continue;
         }
@@ -534,7 +543,7 @@ void check_and_send_remote_retry(Time timeout) {
 
         rwl_read(&ctx.lock);
         
-        if (cell < ctx.capacity && ctx.generations[cell] == GEN(id)) {
+        if (ctx.generations[cell] == GEN(id)) {
             Task *current_task = &ctx.tasks[cell].task;
             void *expected = REQ_BUF_TAKEN;
             current_task->remote.last_send_time = send_time;
@@ -567,7 +576,6 @@ void remote_sender_worker_thread(void *arg) {
         // TODO: MAKE ANOTHER LOCK FOR PENDING, WHY DOES IT USE WRITE ON ctx.lock ????
 
         TaskId to_queue[256];
-        TaskId to_request[256];
         u64 to_queue_size = 0;
 
         rwl_write(&ctx.lock);
@@ -584,18 +592,18 @@ void remote_sender_worker_thread(void *arg) {
             }
 
             Task *tsk = &ctx.tasks[cell].task;
-            if (tsk->wait_mode == WaitMode_All){
-                while (tsk->wait_count > 0) {
-                    TaskId dep = tsk->wait_array[0];
+            if (tsk->local.wait_mode == WaitMode_All){
+                while (tsk->local.wait_count > 0) {
+                    TaskId dep = tsk->local.wait_array[0];
                     if (ctx.generations[CELL(dep)] != GEN(dep)) {
-                        tsk->wait_count--;
-                        tsk->wait_array++;
+                        tsk->local.wait_count--;
+                        tsk->local.wait_array++;
                     } else {
                         break;
                     }
                 }
 
-                if (tsk->wait_count == 0) {
+                if (tsk->local.wait_count == 0) {
                     ctx.pending[i] = ctx.pending[--ctx.pending_count];
                     to_queue[to_queue_size++] = id;
                         if (to_queue_size == ARRLEN(to_queue)) {

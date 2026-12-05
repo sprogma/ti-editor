@@ -125,13 +125,40 @@ function Build-Target {
         }
     }
 
+    $stats = [pscustomobject]@{
+        Failed = !!$bad
+        TotalTargets = $b.Count
+        FailedTargets = $bad.Count
+        SucceededTargets = ($b.Count - $bad.Count)
+        ErrorCount = $es
+        WarningCount = $ws   
+    }
+
+    $oldStats = Import-Clixml "$PSScriptRoot/obj/$Output.stat.xml" 2>$null
+    $stats | Export-Clixml "$PSScriptRoot/obj/$Output.stat.xml" -Depth 5
+
+    function fmtdiff {
+        param($stat)
+        if (!$oldStats) {
+            return "$($stats.$stat)"
+        }
+        $d = $stats.$stat - $oldStats.$stat
+        if ($d -gt 0) {
+            "$($stats.$stat) (+$d)"
+        } elseif ($d -lt 0) {
+            "$($stats.$stat) ($d)"
+        } else {
+            "$($stats.$stat)"
+        }
+    }
+
     Write-Host "----"
-    Write-Host ($bad ? "Build failed:" : "Files resolved:") -Fore ($bad ? "Red" : "White")
-    Write-Host "Total:      $($Files.Count) files [$($b.Count) build results]"
-    if ($bad) { Write-Host "Failed:     $($bad.Count) files" -Fore red }
-    Write-Host "Succeeded:  $($b.Count - $bad.Count) files" -Fore green
-    Write-Host "Errors:     $es" -Fore red
-    Write-Host "Warnings:   $ws" -Fore yellow
+    Write-Host ($stats.Failed ? "Build failed:" : "Files resolved:") -Fore ($stats.Failed ? "Red" : "White")
+    Write-Host "Total:      $(fmtdiff TotalTargets) targets"
+    if ($bad) { Write-Host "Failed:     $(fmtdiff FailedTargets) targets" -Fore red }
+    Write-Host "Succeeded:  $(fmtdiff SucceededTargets) targets" -Fore green
+    Write-Host "Errors:     $(fmtdiff ErrorCount)" -Fore red
+    Write-Host "Warnings:   $(fmtdiff WarningCount)" -Fore yellow
 
     if ($bad) {
         Write-Host "----"

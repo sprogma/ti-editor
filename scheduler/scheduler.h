@@ -9,16 +9,16 @@ void init_task_subsystem();
 
 void worker_thread(void *arg);
 
-TaskId start_local_task(TaskFunction fn, void *arg, i64 priority, TaskId proxy_id);
+TaskId start_local_task(TaskFunction fn, void *arg, i64 priority, TaskId proxy_id, RequestInfoType task_type);
 void stop_local_task(TaskId id, u64 code);
 
 // local proxy for pending networking
 // to start remote task you need to use start_proxy, generate request, and init task using init_remote_task. 
 // remote_proxy_id is normally to be InvalidTaskId, it may be used only to create chains of proxy [TODO:]
 TaskId start_proxy();
-void init_remote_task(TaskId allocated_proxy_id, NetworkNode node, void *request, u64 request_size, TaskId remote_proxy_id);
+void init_remote_task(TaskId allocated_proxy_id, NetworkNode node, void *request, u64 request_size, TaskId remote_proxy_id, RequestInfoType task_type);
 void bind_remote_task(TaskId proxy, TaskId remote);
-void local_proxy_set_result(TaskId id, void *res, i64 res_size);
+void local_proxy_set_result(TaskId id, void *res);
 
 void *local_task_get_result_generic(TaskId id, i32 *is_ready);
 i64 local_task_get_anchor(TaskId id, i32 *is_ready);

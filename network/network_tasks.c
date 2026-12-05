@@ -92,10 +92,10 @@ static void *local_request_completer(void *arg) {
     }
 }
 
-static void network_local_run(TaskId *dest, const RequestInfo *info) {
+void network_local_run(TaskId *dest, const RequestInfo *info, TaskId proxy_id) {
     RequestInfo *copy = malloc(sizeof(*copy));
     *copy = *info;
-    *dest = start_local_task(local_request_completer, copy, 1);
+    *dest = start_local_task(local_request_completer, copy, 1, proxy_id, info->request_type);
 }
 
 STRUCT (RequestStartTaskWithLock) {
@@ -107,7 +107,7 @@ STRUCT (RequestStartTaskWithLock) {
 static  void network_prepare_run_request(TaskId proxy_id, NetworkNode node, const RequestInfo *info, RequestStartTaskWithLock **out_req, u64 *out_req_size) {
     i64 dyn_data_size = 0;    
     if (info->request_type == RequestInfoType_Stat) {
-        dyn_data_size += info->args_size;
+        dyn_data_size += info->stat.args_size;
     }
     RequestStartTaskWithLock *req = malloc(sizeof(*req) + dyn_data_size);
     byte *dyn_data = (byte *)req + sizeof(*req);
@@ -137,27 +137,29 @@ void network_send_run_request(NetworkNode node, void *void_req, u64 req_size) {
     // fill rest of fields required for sending
     random_bytes(&req->req.guid, sizeof(req->req.guid));
 
-    send_to_node(node, (byte *)&req->req, req_size);
+    send_to_node(node, (byte *)&req->req, req_size, false);
     
     rwl_unwrite(&req->lock);
 }
 
-static void network_run_remote_task(NetworkNode node, const RequestInfo *info) {
+static void network_run_remote_task(NetworkNode node, TaskId *task, const RequestInfo *info) {
     // init proxy as local task
     TaskId proxy = start_proxy();
     RequestStartTaskWithLock *req;
     u64 req_size;
     network_prepare_run_request(proxy, node, info, &req, &req_size);
-    init_remote_task(proxy, node, req, req_size, InvalidTaskId);
+    init_remote_task(proxy, node, req, req_size, InvalidTaskId, info->request_type);
 
     // send request first time.
-    network_send_run_request(req, req_size);
+    network_send_run_request(node, req, req_size);
+
+    *task = proxy;
 }
 
 void network_run(NetworkNode node, TaskId *dest, const RequestInfo *info, i64 info_count) {
     if (node == ctx.self_id) {
         for (u64 i = 0; i < info_count; ++i) {
-            network_local_run(dest + i, info + i);
+            network_local_run(dest + i, info + i, InvalidTaskId);
         }
     } else {
         for (i64 i = 0; i < info_count; ++i) {
@@ -175,53 +177,75 @@ void network_stop(TaskId id, u64 cancel_code) {
     }
 }
 
-void send_request_remote_task_result(TaskId id, RequestInfoType type) {
-    RequestGetTaskResult req;
-    req.request_type = GET_TASK_RESULT;
-    random_bytes(&req.guid, sizeof(req.guid));
-    req.from_node = ctx.self_id;
-    req.result_type = type;
-    req.task = id;
+// lock 'task_update_result_lock' must be 'writed'
+void network_send_update_result_request(NetworkNode node, RequestUpdateTaskResult *req, u64 req_size) {    
+    // fill rest of fields required for sending
+    random_bytes(&req->guid, sizeof(req->guid));
 
-    send_to_node(req.task.node, (byte *)&req, sizeof(req), true);
+    printf("req->request_type = %lld [%lld]\n", req->request_type, UPDATE_TASK_RESULT);
+    send_to_node(node, (byte *)&req, req_size, false);
 }
 
-void request_remote_task_result(TaskId id, RequestInfoType type) {
-    Time now = get_time();
-    bool will_request = false;
+void network_on_ready_result_with_proxy(TaskId id, TaskId proxy, RequestInfoType result_type) {
+    printf("network_on_ready_result_with_proxy: %lld:%lld -> proxy=%lld:%lld\n", id.node, id.id, proxy.node, proxy.id);
+    
+    i32 is_ready = 0;
+    void *raw_res = local_task_get_result_generic(id, &is_ready);
+    assert(is_ready == 1);
 
-    rwl_write(&ctx.task_result_requests_lock);
-    i64 pos = hmgeti(ctx.task_result_requests, id);
-    if (pos == -1) {
-        will_request = true;
-        hmputs(ctx.task_result_requests, ((struct TaskResultRequest){ .key = id, .last_send_time = now }));
-    } else {
-        Time last_send_time = ctx.task_result_requests[pos].last_send_time;
-        if (now - last_send_time > T_MS(50)) {
-            will_request = true;
-            ctx.task_result_requests[pos].last_send_time = now;
-        }
+    u64 data_size = 0;
+    switch (result_type) {
+        case RequestInfoType_Data: {
+            DataTaskResult *res = raw_res;
+            data_size = sizeof(*res->data) * res->data_count;
+        } break;
+        case RequestInfoType_Anchor: {
+            data_size = 8;
+        } break;
+        case RequestInfoType_Stat: {
+            printf("Not implemented; stats\n");
+            panic();
+        } break;
     }
-    rwl_unwrite(&ctx.task_result_requests_lock);
 
-    if (will_request) {
-        send_request_remote_task_result(id, type);
+    RequestUpdateTaskResult *req;
+    u64 req_size = sizeof(*req) + data_size;
+    req = malloc(req_size);
+    req->request_type = UPDATE_TASK_RESULT;
+    // random_bytes(&req->guid, sizeof(req->guid)); // will be done in network_send_update_result_request
+    req->task = proxy;
+    req->remote_task = id;
+    req->result_type = result_type;
+    
+    switch (result_type) {
+        case RequestInfoType_Data: {
+            DataTaskResult *res = raw_res;
+            memcpy(req->data, res->data, data_size);
+        } break;
+        case RequestInfoType_Anchor: {
+            data_size = 8;
+            memcpy(req->data, &raw_res, data_size);
+        } break;
+        case RequestInfoType_Stat: {
+            printf("Not implemented; stats\n");
+            panic();
+        } break;
     }
+
+    rwl_write(&ctx.task_update_result_lock);
+    hmputs(ctx.task_update_result, ((struct TaskUpdateResultKey){ .key = id, .req = (byte *)req, .req_size = req_size}));
+    
+    network_send_update_result_request(proxy.node, req, req_size);
+    rwl_unwrite(&ctx.task_update_result_lock);
 }
 
-void *get_remote_task_result(TaskId id, RequestInfoType type, i32 *is_ready) {
-    NetworkNode node = id.node;
-    rwl_write(&ctx.task_results_lock);
-    i64 res = hmgeti(ctx.task_results, id);
-    if (res == -1) {
-        rwl_unwrite(&ctx.task_results_lock);
-
-        request_remote_task_result(id, type);
-
-        *is_ready = false;
-        return NULL;
-    }
-    rwl_unwrite(&ctx.task_results_lock);
+static void *get_remote_task_result(RequestInfoType type, TaskId id, i32 *is_ready) {
+    (void)type;
+    (void)id;
+    (void)is_ready;
+    // in this case, this is some remote process, not local proxy
+    printf("Transferring proxy tasks between nodes is not implemented.\n");
+    panic();
 }
 
 // is ready returns 1 if task was really finished. owerwice res == NULL/0
@@ -230,7 +254,7 @@ i64 task_get_anchor(TaskId id, i32 *is_ready) {
     if (id.node == ctx.self_id) {
         return local_task_get_anchor(id, is_ready);
     } else {
-        return (i64)get_remote_task_result(id, RequestInfoType_Anchor, is_ready);
+        return (i64)get_remote_task_result(RequestInfoType_Anchor, id, is_ready);
     }
 }
 // result of calc
@@ -238,7 +262,7 @@ Stat *task_get_stat(TaskId id, i32 *is_ready) {
     if (id.node == ctx.self_id) {
         return local_task_get_stat(id, is_ready);
     } else {
-        return (Stat *)get_remote_task_result(id, RequestInfoType_Stat, is_ready);
+        return (Stat *)get_remote_task_result(RequestInfoType_Stat, id, is_ready);
     }
 }
 // get data. op_id can be InvalidOperation in some cases - but that is not error.
@@ -246,7 +270,7 @@ DataTaskResult *task_get_data(TaskId id, i32 *is_ready) {
     if (id.node == ctx.self_id) {
         return local_task_get_data(id, is_ready);
     } else {
-        return (DataTaskResult *)get_remote_task_result(id, RequestInfoType_Data, is_ready);
+        return (DataTaskResult *)get_remote_task_result(RequestInfoType_Data, id, is_ready);
     }
 }
 // safely frees remote and local segment from task_get_data
