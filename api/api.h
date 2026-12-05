@@ -122,14 +122,12 @@ STRUCT (IStatistic) {
     ModuleId module;
     // adds ref
     FIBER_API Stat *(*calc)(void *args, u64 args_size);
-    // TODO: may be remove void *args, u64 args_size from this function...
     // unref
-    void (*unref)(void *args, u64 args_size, Stat *stats, u64 count);
-    // TODO: make here 4 arguments instead of 5
+    void (*unref)(Stat *stats, u64 count);
     // [for Stat *] to bytes
-    u64 (*serialize)(void *args, u64 args_size, Stat *stat, byte *out, u64 max_size);
+    u64 (*serialize)(Stat *stat, byte *out, u64 max_size);
     // [for Stat *] from bytes
-    Stat *(*deserialize)(void *args, u64 args_size, byte *data, u64 size);
+    Stat *(*deserialize)(byte *data, u64 size);
 
     void *global_state;
 };

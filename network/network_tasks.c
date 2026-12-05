@@ -81,7 +81,6 @@ static void *local_request_completer(void *arg) {
         case RequestInfoType_Stat: {
             const IStatistic *stat = get_statistic_type(rq->stat.type);
             assert(stat);
-
             return stat->calc(rq->stat.args_ptr, rq->stat.args_size);
         } break;
         default: {
@@ -294,7 +293,7 @@ void network_tasks_worker_thread(void *arg) {
     (void)arg;
 
     Time retry_timeout = T_MS(200);
-    u64 cursor = 0;
+    u64 next = 0;
 
     while (true) {
         bool sent = false;
@@ -305,7 +304,7 @@ void network_tasks_worker_thread(void *arg) {
 
         if (len != 0) {
             for (u64 i = 0; i < len; i++) {
-                u64 idx = (cursor + i) % len;
+                u64 idx = (next + i) % len;
                 if (now >= ctx.task_update_result[idx].last_send_time + retry_timeout) {
                     ctx.task_update_result[idx].last_send_time = now;
                     network_send_update_result_request(
@@ -313,7 +312,7 @@ void network_tasks_worker_thread(void *arg) {
                         ctx.task_update_result[idx].req_size
                     );
 
-                    cursor = (idx + 1) % len;
+                    next = (idx + 1) % len;
                     sent = true;
                     break;
                 }

@@ -14,6 +14,8 @@
 #define AnchorEnd 2
 #define AbobaOpType 0xAB0BA
 #define TextOpType 179
+#define GetTextStatType 0xBAD
+#define ResolveAnchorStatType 0xF00D
 
 typedef void AbobaOp;
 
@@ -80,6 +82,7 @@ void aboba_destory(void *ptr_data) {
 }
 
 IOperation aboba_operation = {
+    .module = 0xAB0BA,
     .resolve_anchor = aboba_resolve_anchor,
     .decompose = aboba_decompose,
     .unref = aboba_unref,
@@ -170,6 +173,7 @@ void text_destory(void *ptr_data) {
 }
 
 IOperation text_operation = {
+    .module = 0xAB0BA,
     .resolve_anchor = text_resolve_anchor,
     .decompose = text_decompose,
     .unref = text_unref,
@@ -181,7 +185,170 @@ IOperation text_operation = {
     .global_state = NULL,
 };
 
+static void get_data_req(OperationId op_id, Range *rg, ReferenceSegment **res_arr) {
+    Operation op;
+    i32 res = fiber_get_operation(op_id, &op);
+    assert(res == GET_OPERATION_SUCCESS);
+    const IOperation* iop = get_operation_type(op.type);
+    assert(iop);
 
+    RangeTask tmp[8];
+    RangeTask *result = tmp;
+    u64 count = iop->decompose(op.self, rg, tmp, sizeof(tmp)/sizeof(*tmp));
+    if (count > 8) {
+        RangeTask *big_tmp = malloc(sizeof(*big_tmp) * count);
+        u64 new_count = iop->decompose(op.self, rg, tmp, count);
+        assert(new_count == count);
+        result = big_tmp;
+    }
+
+    for (u64 i = 0; i < count; ++i) {
+        if (result[i].op == InvalidOperation) {
+            ReferenceSegment item = {
+                .op = op_id,
+                .seg = result[i].seg,
+            };
+            arrput(*res_arr, item);
+        } else {
+            get_data_req(result[i].op, &result[i].ref.range, res_arr);
+        }
+    }
+
+    if (result != tmp) {
+        free(result);
+    }
+}
+
+STRUCT (GetTextArgs) {
+    OperationId op;
+    Range range;
+};
+
+STRUCT (GetTextStat) {
+    i64 data_count;
+    ReferenceSegment data[];
+};
+
+Stat *get_text_calc(void *void_args, u64 args_size) {
+    GetTextArgs *args = void_args;
+
+    OperationId op_id = args->op;
+    Range rng = args->range;
+
+    ReferenceSegment *res_arr = NULL;
+    get_data_req(op_id, &rng, &res_arr);
+
+    DataTaskResult *res = malloc(sizeof(*res) + sizeof(*res->data) * arrlen(res_arr));
+    res->data_count = arrlen(res_arr);
+    memcpy(res->data, res_arr, sizeof(*res->data) * res->data_count);
+
+    arrfree(res_arr);
+    return res;
+}
+
+u64 get_text_serialize(Stat *g_stat, byte *out, u64 max_size) {
+    GetTextStat *stat = g_stat;
+
+    u64 total_size = 0;
+    for (i64 i = 0; i < stat->data_count; ++i) {
+        total_size += stat->data[i].seg.size;
+    }
+
+    if (total_size <= max_size) {
+        for (i64 i = 0; i < stat->data_count; ++i) {
+            memcpy(out, stat->data[i].seg.data, stat->data[i].seg.size);
+            out += stat->data[i].seg.size;
+        }
+    }
+
+    return total_size;
+}
+
+Stat *get_text_deserialize(byte *data, u64 size) {
+    GetTextStat *stat = malloc(sizeof(*stat) + sizeof(*stat->data) * 1);
+    stat->data_count = 1;
+    stat->data[0].op = InvalidOperation;
+    stat->data[0].seg.data = malloc(size);
+    stat->data[0].seg.size = size;
+    memcpy(stat->data[0].seg.data, data, size);
+
+    return stat;
+}
+
+void get_text_unref(Stat *stats, u64 count) {
+    for (u64 i = 0; i < count; ++i) {
+        GetTextStat *stat = &stats[i];
+        for (u64 t = 0; t < stat->data_count; ++t) {
+            if (stat->data[t].op != InvalidOperation) {
+                Operation op;
+                get_operation(stat->data[t].op, &op);
+                // if this was remote operation we couldn't get this segment
+                assert(op != InvalidOperation);
+                IOperation *iop = get_operation_type(op.type);
+                assert(iop);
+                iop->unref(op.self, &stat->data[t].seg, 1);
+            } else {
+                // deserialized value
+                free(stat->data[t]);
+            }
+        }
+        free(stat);
+    }
+}
+
+IStatistic get_text_stat = {
+    .module = 0xAB0BA,
+    .calc = get_text_calc,
+    .unref = get_text_unref,
+    .serialize = get_text_serialize,
+    .deserialize = get_text_deserialize,
+    .global_state = NULL,
+};
+
+
+
+
+STRUCT (ResolveAnchorArgs) {
+    OperationId op;
+    AnchorId base;
+    AnchorId request;
+};
+
+Stat *resolve_anchor_calc(void *void_args, u64 args_size) {
+    ResolveAnchorArgs *args = void_args;
+
+    Operation op;
+    fiber_get_operation(args->op, &op);
+    assert(op != InvalidOperation);
+    IOperation *iop = get_operation_type(op.type);
+    assert(iop);
+
+    return (Stat *)iop->resolve_anchor(op.self, args->base, args->request);
+}
+
+u64 resolve_anchor_serialize(Stat *stat, byte *out, u64 max_size) {
+    if (max_size >= 8) {
+        memcpy(out, &stat, 8);
+    }
+    return 8;
+}
+
+Stat *resolve_anchor_deserialize(byte *data, u64 size) {
+    i64 offset;
+    memcpy(&offset, data, 8)
+    return offset;
+}
+
+void resolve_anchor_unref(Stat *, u64) { }
+
+IStatistic resolve_anchor_stat = {
+    .module = 0xAB0BA,
+    .calc = resolve_anchor_calc,
+    .unref = resolve_anchor_unref,
+    .serialize = resolve_anchor_serialize,
+    .deserialize = resolve_anchor_deserialize,
+    .global_state = NULL,
+};
 
 
 API i64 load_module(Module *info) {
@@ -191,5 +358,7 @@ API i64 load_module(Module *info) {
 
     add_operation_type(AbobaOpType, &aboba_operation);
     add_operation_type(TextOpType, &text_operation);
+    add_statistic_type(GetTextStatType, &get_text_stat);
+    add_statistic_type(ResolveAnchorStatType, &resolve_anchor_stat);
     return 0;
 }
