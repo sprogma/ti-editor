@@ -123,7 +123,7 @@ STRUCT (IStatistic) {
     // adds ref
     FIBER_API Stat *(*calc)(void *args, u64 args_size);
     // unref
-    void (*unref)(Stat *stats, u64 count);
+    void (*unref)(Stat **stats, u64 count);
     // [for Stat *] to bytes
     u64 (*serialize)(Stat *stat, byte *out, u64 max_size);
     // [for Stat *] from bytes

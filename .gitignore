@@ -3,6 +3,7 @@
 *.d
 *.e
 *.stat.xml
+*.res
 *.pdb
 *.dll
 *.exp

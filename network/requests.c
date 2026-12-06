@@ -141,9 +141,9 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
             if (msg->to_node == ctx.self_id) {
                 // create copy to be fine-aligned
                 RequestInfo info = msg->info;
-                if (info.request_type == RequestInfoType_Stat) {
-                    info.stat.args_ptr = msg->data + info.stat.args_offset;
-                }
+                
+                info.args_ptr = msg->data + info.args_offset;
+                
                 // now info is fully prepared local info
                 AnswerStartTask ans;
                 ans.request_type = START_TASK | ANSWER_MASK;
@@ -181,15 +181,16 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
                 return;
             }
 
-            net_log("%s:GET_TASK_RESULT: proxy=%lld:%lld, res_type=%lld", v, msg->task.node, msg->task.id, msg->result_type);
+            net_log("%s:GET_TASK_RESULT: proxy=%lld:%lld, task_type=%lld", v, msg->task.node, msg->task.id, msg->task_type);
 
             if (msg->task.node == ctx.self_id) {
                 u64 data_size = len - sizeof(*msg);
-                Stat *res = malloc(data_size);
-                memcpy(res, msg->data, data_size);
+
+                const IStatistic *ist = get_statistic_type(msg->task_type);
+                assert(ist);
+
+                Stat *res = ist->deserialize(msg->data, data_size);
                 local_proxy_set_result(msg->task, res);
-                printf("Not implemented; stats [%lld]\n", msg->task_type);
-                panic();
 
                 // send ACK
                 AnswerRequestUpdateTaskResult ans;

@@ -27,5 +27,6 @@ void add_statistic_type(StatisticId id, IStatistic *ist) {
     assert(ist->unref);
     assert(ist->serialize);
     assert(ist->deserialize);
+    printf("|> Add %lld stat type\n", id);
     hmput(ctx.types, id, ist);
 }

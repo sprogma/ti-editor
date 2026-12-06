@@ -11,7 +11,31 @@
 
 #include <api.h>
 
+
+STRUCT (GetTextArgs) {
+    OperationId op;
+    Range range;
+};
+
+STRUCT (GetTextStat) {
+    i64 data_count;
+    ReferenceSegment data[];
+};
+
+STRUCT (ResolveAnchorArgs) {
+    OperationId op;
+    AnchorId base;
+    AnchorId request;
+};
+
+
+
 void start_term(int);
+
+void unref_stat(StatisticId stat_id, Stat *res) {
+    const IStatistic *ist = get_statistic_type(stat_id);
+    ist->unref(&res, 1);
+}
 
 int main(int argc, char **argv) {
     // init subsystems
@@ -67,28 +91,37 @@ int main(int argc, char **argv) {
 
     printf("raw api completed.\n");
 
+    GetTextArgs get0 = {
+        .op = opid,
+        .range = {{1, 0}, {2, 0}},
+    };
+
+    ResolveAnchorArgs get1 = {
+        .op = opid,
+        .base = 1,
+        .request = 2,
+    };
+    
+    GetTextArgs get2 = {
+        .op = opid,
+        .range = {{1, 1}, {1, 4}},
+    };
+
     RequestInfo rq[3] = {
         {
-            .request_type = RequestInfoType_Data,
-            .data = {
-                .op = opid,
-                .range = {{1, 1}, {2, -1}},
-            },
+            .request_type = 0xBAD,
+            .args_size = sizeof(GetTextArgs),
+            .args_ptr = &get0,
         },
         {
-            .request_type = RequestInfoType_Anchor,
-            .anchor = {
-                .op = opid,
-                .base = 1,
-                .request = 2,
-            },
+            .request_type = 0xF00D,
+            .args_size = sizeof(GetTextArgs),
+            .args_ptr = &get1,
         },
         {
-            .request_type = RequestInfoType_Data,
-            .data = {
-                .op = opid,
-                .range = {{1, 0}, {2, 0}},
-            },
+            .request_type = 0xBAD,
+            .args_size = sizeof(GetTextArgs),
+            .args_ptr = &get2,
         },
     };
 
@@ -104,45 +137,53 @@ int main(int argc, char **argv) {
 
     struct timespec duration = { .tv_sec = 0, .tv_nsec = 10000000 }; // 10 ms
 
-    DataTaskResult *d0, *d2;
-    i64 a1;
+    Stat *r0, *r1, *r2;
     int is_ready;
     printf("wait for d0\n");
-    do { d0 = task_get_data(tsk[0], &is_ready); thrd_sleep(&duration, NULL); } while (!is_ready);
+    do { r0 = task_get_result(tsk[0], &is_ready); thrd_sleep(&duration, NULL); } while (!is_ready);
     printf("wait for a1\n");
-    do { a1 = task_get_anchor(tsk[1], &is_ready); thrd_sleep(&duration, NULL); } while (!is_ready);
+    do { r1 = task_get_result(tsk[1], &is_ready); thrd_sleep(&duration, NULL); } while (!is_ready);
     printf("wait for d2\n");
-    do { d2 = task_get_data(tsk[2], &is_ready); thrd_sleep(&duration, NULL); } while (!is_ready);
+    do { r2 = task_get_result(tsk[2], &is_ready); thrd_sleep(&duration, NULL); } while (!is_ready);
     printf("all data collected\n");
 
+    GetTextStat *d0 = r0;
+    i64 a1 = (i64)r1;
+    GetTextStat *d2 = r2;
+
+    printf("RES #0\n");
     for (int i = 0; i < d0->data_count; ++i) {
         printf("Task0[%d] = <%.*s> from op=%lld\n", i, (int)d0->data[i].seg.size, (char *)d0->data[i].seg.data, d0->data[i].op);
     }
+    printf("RES #1\n");
     printf("Task1 anchor offset is %lld\n", a1);
+    printf("RES #2\n");
     for (int i = 0; i < d2->data_count; ++i) {
         printf("Task2[%d] = <%.*s> from op=%lld\n", i, (int)d2->data[i].seg.size, (char *)d2->data[i].seg.data, d2->data[i].op);
     }
 
-    task_unref_segment(d0);
-    task_unref_segment(d2);
+    unref_stat(0xBAD, r0);
+    unref_stat(0xF00D, r1);
+    unref_stat(0xBAD, r2);
 
     printf("Op api completed\n");
 
-    if (port == -1) {
-        printf("To get into editor, pass port via args\n");
-        return 1;
-    }
-
-    printf("Starting application...\n");
-    Sleep(1000);
-
-    start_term(port);
+//     if (port == -1) {
+//         printf("To get into editor, pass port via args\n");
+//         return 1;
+//     }
+// 
+//     printf("Starting application...\n");
+//     Sleep(1000);
+// 
+//     start_term(port);
 
     network_quit();
 
     return 0;
 }
 
+#if 0
 ////////////////////////////////////////////////////////////////////////////////////////////////
 typedef char *(*CmdFn)(char **args, u64 argc);
 typedef struct {
@@ -1058,3 +1099,4 @@ void start_term(int port) {
 
     }
 }
+#endif

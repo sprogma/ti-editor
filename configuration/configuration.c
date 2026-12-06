@@ -24,10 +24,12 @@ i64 init_systems(CoreConfig *cfg) {
 
     // load all modules
     const char **modules = get_str(cfg, "module.path");
+    printf("got list of %lld modules to load\n", arrlen(modules));
     for (int i = 0; i < arrlen(modules); ++i) {
         printf("loading module from <%s>\n", modules[i]);
         if (load_module(modules[i]) != 0) {
             printf("got error while loading <%s>\n", modules[i]);
+            panic();
         }
     }
 

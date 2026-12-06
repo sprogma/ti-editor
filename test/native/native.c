@@ -1,8 +1,12 @@
 #include <api.h>
 
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <assert.h>
+
+#define STB_DS_IMPLEMENTATION
+#include "..\..\external\stb_ds.h"
 
 #ifdef _WIN32
     #define API __declspec(dllexport)
@@ -235,10 +239,11 @@ Stat *get_text_calc(void *void_args, u64 args_size) {
     OperationId op_id = args->op;
     Range rng = args->range;
 
+    printf("GETTING TEXT FOR : OP=%lld RANGE: %lld %lld : %lld %lld\n", op_id, rng.l.anchor, rng.l.offset, rng.r.anchor, rng.r.offset);
     ReferenceSegment *res_arr = NULL;
     get_data_req(op_id, &rng, &res_arr);
 
-    DataTaskResult *res = malloc(sizeof(*res) + sizeof(*res->data) * arrlen(res_arr));
+    GetTextStat *res = malloc(sizeof(*res) + sizeof(*res->data) * arrlen(res_arr));
     res->data_count = arrlen(res_arr);
     memcpy(res->data, res_arr, sizeof(*res->data) * res->data_count);
 
@@ -270,26 +275,28 @@ Stat *get_text_deserialize(byte *data, u64 size) {
     stat->data[0].op = InvalidOperation;
     stat->data[0].seg.data = malloc(size);
     stat->data[0].seg.size = size;
-    memcpy(stat->data[0].seg.data, data, size);
+    memcpy((byte *)stat->data[0].seg.data, data, size);
 
     return stat;
 }
 
-void get_text_unref(Stat *stats, u64 count) {
+void get_text_unref(Stat **stats, u64 count) {
     for (u64 i = 0; i < count; ++i) {
-        GetTextStat *stat = &stats[i];
+        GetTextStat *stat = stats[i];
         for (u64 t = 0; t < stat->data_count; ++t) {
             if (stat->data[t].op != InvalidOperation) {
                 Operation op;
-                get_operation(stat->data[t].op, &op);
+                i64 res = get_operation(stat->data[t].op, &op);
+                
                 // if this was remote operation we couldn't get this segment
-                assert(op != InvalidOperation);
-                IOperation *iop = get_operation_type(op.type);
+                assert(res == GET_OPERATION_SUCCESS);
+                
+                const IOperation *iop = get_operation_type(op.type);
                 assert(iop);
                 iop->unref(op.self, &stat->data[t].seg, 1);
             } else {
                 // deserialized value
-                free(stat->data[t]);
+                free((byte *)stat->data[t].seg.data);
             }
         }
         free(stat);
@@ -318,9 +325,10 @@ Stat *resolve_anchor_calc(void *void_args, u64 args_size) {
     ResolveAnchorArgs *args = void_args;
 
     Operation op;
-    fiber_get_operation(args->op, &op);
-    assert(op != InvalidOperation);
-    IOperation *iop = get_operation_type(op.type);
+    i64 res = fiber_get_operation(args->op, &op);
+    assert(res == GET_OPERATION_SUCCESS);
+                    
+    const  IOperation *iop = get_operation_type(op.type);
     assert(iop);
 
     return (Stat *)iop->resolve_anchor(op.self, args->base, args->request);
@@ -335,11 +343,11 @@ u64 resolve_anchor_serialize(Stat *stat, byte *out, u64 max_size) {
 
 Stat *resolve_anchor_deserialize(byte *data, u64 size) {
     i64 offset;
-    memcpy(&offset, data, 8)
-    return offset;
+    memcpy(&offset, data, 8);
+    return (Stat *)offset;
 }
 
-void resolve_anchor_unref(Stat *, u64) { }
+void resolve_anchor_unref(Stat **, u64) { }
 
 IStatistic resolve_anchor_stat = {
     .module = 0xAB0BA,

@@ -63,7 +63,7 @@ bestassert_action_t bestassert_handle(
     #undef assert
 #endif
 #ifdef NDEBUG
-    #define assert(expr) ((void)0)
+    #define assert(expr) ((void)sizeof(expr))
 #else
     #define assert(expr) BESTASSERT(expr)
 #endif

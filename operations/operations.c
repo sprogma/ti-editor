@@ -136,5 +136,6 @@ void add_operation_type(OperationTypeId id, IOperation *iop) {
     assert(iop->deserialize);
     assert(iop->create);
     assert(iop->destroy);
+    printf("|> Add %lld operation type\n", id);
     hmput(ctx.types, id, iop);
 }

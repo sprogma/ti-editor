@@ -38,6 +38,9 @@ STRUCT (Task) {
             WaitMode wait_mode;
             TaskId *wait_array;
             u64 wait_count;
+            
+            // will be freed at end of task.
+            void *args; 
         } local;
         struct {
             NetworkNode node;
@@ -192,10 +195,10 @@ TaskId start_local_task(TaskFunction fn, void *arg, i64 priority, TaskId proxy_i
             .fiber = malloc(sizeof(*task->local.fiber)),
             .priority = priority,
             .wait_mode = WaitMode_None,
+            .args = arg,
         }
     };
-    i32 res = fiber_init(task->
-    local.fiber, NULL, 0, fn, arg);
+    i32 res = fiber_init(task->local.fiber, NULL, 0, fn, arg);
     assert(res == 0);
 
     rwl_unread(&ctx.lock);
@@ -389,11 +392,17 @@ void internal_fiber_on_return_c(void *res) {
     rwl_read(&ctx.lock);
     i64 current_cell = CELL(tls_worker.current_id);
     Task *task = &ctx.tasks[current_cell].task;
+
+    // TODO: extract this free to callback, to allow custom allocators
+    free(task->local.args);
+    
     task->local.fiber = NULL;
     TaskId proxy = task->proxy_id;
     StatisticId task_type = task->type;
+    
     atomic_store_explicit(&task->result, res, memory_order_relaxed);
     atomic_store_explicit(&task->state, TaskStateType_Finished, memory_order_release);
+    
     tls_worker.finish_current = true;
     rwl_unread(&ctx.lock);
 

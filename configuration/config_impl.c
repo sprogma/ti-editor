@@ -54,7 +54,8 @@ void config_add_int(CoreConfig *cfg, const char *key, i64 val) {
     if (idx == -1) {
         i64 *arr = NULL;
         arrput(arr, val);
-        shput(cfg->num, key, arr);
+        const char *key_copy = strdup(key);
+        shput(cfg->num, key_copy, arr);
     } else {
         arrput(cfg->num[idx].value, val);
     }
@@ -66,7 +67,8 @@ void config_add_float(CoreConfig *cfg, const char *key, double val) {
     if (idx == -1) {
         double *arr = NULL;
         arrput(arr, val);
-        shput(cfg->flt, key, arr);
+        const char *key_copy = strdup(key);
+        shput(cfg->flt, key_copy, arr);
     } else {
         arrput(cfg->flt[idx].value, val);
     }
@@ -74,13 +76,15 @@ void config_add_float(CoreConfig *cfg, const char *key, double val) {
 
 void config_add_str(CoreConfig *cfg, const char *key, const char *val) {
     if (!cfg) return;
+    const char *val_copy = strdup(val);
     ptrdiff_t idx = shgeti(cfg->str, key);
     if (idx == -1) {
+        const char *key_copy = strdup(key);
         const char **arr = NULL;
-        arrput(arr, val);
-        shput(cfg->str, key, arr);
+        arrput(arr, val_copy);
+        shput(cfg->str, key_copy, arr);
     } else {
-        arrput(cfg->str[idx].value, val);
+        arrput(cfg->str[idx].value, val_copy);
     }
 }
 

@@ -31,7 +31,7 @@ function Build-Target {
         [string[]]$NasmFlags = @(),
         [string[]]$LinkFlags = @(),
         [string[]]$Libs = @(),
-        [scriptblock]$PostBuild = $null
+        [scriptblock[]]$PostBuild = $null
     )
 
     Write-Host "`n=== Building target: $Output ===" -Fore cyan
@@ -199,14 +199,16 @@ function Build-Target {
         Write-Host "Linking $Output skipped" -Fore yellow
     }
 
-    if ($needLink -and $PostBuild) {
+    if ($needLink -and $PostBuild.Count) {
         Write-Host "Executing post build steps" -Fore yellow
         $previousPreference = $ErrorActionPreference
         $previousNativePreference = $PSNativeCommandUseErrorActionPreference
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $true
         try {
-            & $PostBuild
+            foreach ($sc in $PostBuild) {
+                & $sc
+            }
         } catch {
             Write-Host "Post build steps failed: $($_.Exception.Message)" -Fore yellow
             return $false
@@ -240,6 +242,7 @@ $BASE_FLAGS = @(
     "-D_CRT_NONSTDC_NO_DEPRECATE"
     "-DQUIC_API_ENABLE_PREVIEW_FEATURES=1"
     "-DNOMINMAX"
+    "-Wvla", "-Werror=vla"
     "-Wall"
     "-Watomic-implicit-seq-cst"
     "-fms-extensions"
@@ -254,9 +257,14 @@ $AppOut     = $IsWindows ? "a.exe"    : "a"
 $CORE_CFLAGS = $BASE_FLAGS + @("-DCORE_BUILD") + ($IsWindows ? @() : @("-fPIC", "-fvisibility=hidden"))
 $CORE_LFLAGS = @("-g", "-shared") + ($IsWindows ? @("-Wl,/IMPLIB:$PSScriptRoot/build/core.lib") : @())
 $CORE_LIBS   = @("-lmsquic", "-Lexternal/msquic/bin/x64", "-Lexternal/msquic/lib/x64")
-$CORE_POSTBUILD = {
-    cp "$PSScriptRoot/external/msquic/bin/x64/msquic.dll" "$PSScriptRoot/build/"
-    cp "$PSScriptRoot/external/msquic/bin/x64/msquic.pdb" "$PSScriptRoot/build/"
+
+$CORE_POSTBUILD = @()
+
+if ($IsWindows) {
+    $CORE_POSTBUILD += {
+        cp "$PSScriptRoot/external/msquic/bin/x64/msquic.dll" "$PSScriptRoot/build/"
+        cp "$PSScriptRoot/external/msquic/bin/x64/msquic.pdb" "$PSScriptRoot/build/"
+    }
 }
 
 $APP_CFLAGS  = $BASE_FLAGS
@@ -264,6 +272,34 @@ $APP_LFLAGS  = @("-g") + ($IsWindows ? @() : @("-Wl,-rpath,`$ORIGIN"))
 $APP_LIBS    = $IsWindows ? @("$PSScriptRoot/build/core.lib") : @("-Lbuild", "-lcore")
 
 
+# ----------------------- VERSIONS ---------------------
+
+$rcFile = "$PSScriptRoot/version.rc"
+$rcText = Get-Content -Raw $rcFile
+if ($rcText -match '#define\s+V_MAJ\s+(\d+)[\s\S]*?#define\s+V_MIN\s+(\d+)[\s\S]*?#define\s+V_PAT\s+(\d+)[\s\S]*?#define\s+V_BLD\s+(\d+)') {
+    $vMajor, $vMinor, $vPatch, $vBuild = $Matches[1..4]
+} else {
+    throw "Cannot find FILEVERSION in $rcFile"
+}
+
+if ($IsWindows) {
+    $resFile = "$PSScriptRoot/obj/version.res"
+    & llvm-rc /fo $resFile $rcFile
+    $CORE_LFLAGS += @(
+        $resFile,
+        "-Wl,/VERSION:$vMajor.$vMinor"
+    )
+}
+else {
+    $soFull = "$CoreOut.$vMajor.$vMinor.$vPatch"
+    $soMaj  = "$CoreOut.$vMajor"
+    $CoreOut = $soFull
+    $CORE_LFLAGS += @("-Wl,-soname,$soMaj")
+    $CORE_POSTBUILD += {
+        ln -sf $soFull "$PSScriptRoot/build/$soMaj"
+        ln -sf $soMaj  "$PSScriptRoot/build/libcore.so"
+    }
+}
 
 # ----------------------- EXECUTION ---------------------
 
