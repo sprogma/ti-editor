@@ -546,39 +546,60 @@ IOperation add_text_operation = {
 
 
 
+STRUCT (ReqTask) {
+    OperationId op_id;
+    Range rg;
+};
 
-static void get_data_req(OperationId op_id, Range *rg, ReferenceSegment **res_arr) {
-    Operation op;
-    i32 res = fiber_get_operation(op_id, &op);
-    assert(res == GET_OPERATION_SUCCESS);
-    const IOperation* iop = get_operation_type(op.type);
-    assert(iop);
+static void get_data_impl(OperationId init_op_id, Range *init_rg, ReferenceSegment **res_arr) {
+    ReqTask *stack = NULL;
+    ReqTask initial = { .op_id = init_op_id, .rg = *init_rg };
+    arrput(stack, initial);
 
-    RangeTask tmp[8];
-    RangeTask *result = tmp;
-    u64 count = iop->decompose(op.self, rg, tmp, sizeof(tmp)/sizeof(*tmp));
-    if (count > 8) {
-        RangeTask *big_tmp = malloc(sizeof(*big_tmp) * count);
-        u64 new_count = iop->decompose(op.self, rg, tmp, count);
-        assert(new_count == count);
-        result = big_tmp;
-    }
+    while (arrlen(stack) > 0) {
+        ReqTask curr = arrpop(stack);
 
-    for (u64 i = 0; i < count; ++i) {
-        if (result[i].op == InvalidOperation) {
-            ReferenceSegment item = {
-                .op = op_id,
-                .seg = result[i].seg,
-            };
-            arrput(*res_arr, item);
-        } else {
-            get_data_req(result[i].op, &result[i].ref.range, res_arr);
+        Operation op;
+        i32 res = fiber_get_operation(curr.op_id, &op);
+        assert(res == GET_OPERATION_SUCCESS);
+
+        const IOperation* iop = get_operation_type(op.type);
+        assert(iop);
+
+        RangeTask tmp[8];
+        RangeTask *result = tmp;
+        u64 count = iop->decompose(op.self, &curr.rg, tmp, sizeof(tmp) / sizeof(*tmp));
+        
+        if (count > 8) {
+            RangeTask *big_tmp = malloc(sizeof(*big_tmp) * count);
+            u64 new_count = iop->decompose(op.self, &curr.rg, big_tmp, count);
+            assert(new_count == count);
+            result = big_tmp;
+        }
+
+        for (u64 i = count; i > 0; --i) {
+            u64 idx = i - 1;
+            if (result[idx].op == InvalidOperation) {
+                ReferenceSegment item = {
+                    .op = curr.op_id,
+                    .seg = result[idx].seg,
+                };
+                arrput(*res_arr, item);
+            } else {
+                ReqTask next = {
+                    .op_id = result[idx].op,
+                    .rg = result[idx].ref.range,
+                };
+                arrput(stack, next);
+            }
+        }
+
+        if (result != tmp) {
+            free(result);
         }
     }
 
-    if (result != tmp) {
-        free(result);
-    }
+    arrfree(stack);
 }
 
 STRUCT (GetTextArgs) {
@@ -599,7 +620,7 @@ Stat *get_text_calc(void *void_args, u64 args_size) {
 
     printf("GETTING TEXT FOR : OP=%lld RANGE: %lld %lld : %lld %lld\n", op_id, rng.l.anchor, rng.l.offset, rng.r.anchor, rng.r.offset);
     ReferenceSegment *res_arr = NULL;
-    get_data_req(op_id, &rng, &res_arr);
+    get_data_impl(op_id, &rng, &res_arr);
 
     GetTextStat *res = malloc(sizeof(*res) + sizeof(*res->data) * arrlen(res_arr));
     res->data_count = arrlen(res_arr);
