@@ -6,6 +6,11 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
+  
+  <ItemGroup>
+    <!-- Пакет для .NET 10 (PowerShell 7.6) без копирования в папку сборки -->
+    <PackageReference Include="System.Management.Automation" Version="7.6.*" PrivateAssets="all" ExcludeAssets="runtime" />
+  </ItemGroup>
 
   <ItemGroup>
     <None Update="**\*.ps*1">

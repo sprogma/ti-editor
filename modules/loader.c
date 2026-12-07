@@ -94,6 +94,20 @@ i64 load_module(const char *path) {
     return 0;
 }
 
+
+u64 list_modules(ModuleId *ids, u64 max_size) {    
+    rwl_read(&ctx.lock);
+
+    u64 count = hmlen(ctx.modules);
+    for (u64 i = 0; i < count && i < max_size; ++i) {
+        ids[i] = ctx.modules[i].key;
+    }
+
+    rwl_unread(&ctx.lock);
+    return count;
+}
+
+
 const Module *get_module(ModuleId id) {
     rwl_read(&ctx.lock);
 

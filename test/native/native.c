@@ -362,7 +362,7 @@ IStatistic resolve_anchor_stat = {
 API i64 load_module(Module *info) {
     info->id = 0xAB0BA;
     info->name = "aboba module I";
-    info->version = 0;
+    info->version = (Version){2, 1, 0, 0};
 
     add_operation_type(AbobaOpType, &aboba_operation);
     add_operation_type(TextOpType, &text_operation);

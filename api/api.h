@@ -245,16 +245,24 @@ CORE_API FIBER_API u64 wait(TaskId *ids, u64 count);
 
 // ---- modules ----------------------------------------------------------------
 
+STRUCT (Version) {
+    i32 Major;
+    i32 Minor;
+    i32 Build;
+    i32 Revision;
+};
+
 STRUCT (Module) {
     ModuleId id;
     const char *name;
     const char *loaded_path;
-    u64 version;
+    Version version;
     // TODO: add some query interface
 };
 
 
-const Module *get_module(ModuleId id);
+CORE_API u64 list_modules(ModuleId *ids, u64 max_size);
+CORE_API const Module *get_module(ModuleId id);
 
 
 // ---- configuration ----------------------------------------------------------------

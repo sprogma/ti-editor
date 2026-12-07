@@ -31,10 +31,10 @@ internal static unsafe partial class NativeMethods
     public static partial void deserialize_operation(ulong type, ulong op_id, byte* data, ulong size);
 
     [LibraryImport(LibName)]
-    public static partial void* task_get_result(TaskId id, int* is_ready);
+    public static partial void* task_get_result(NativeTaskId id, int* is_ready);
 
     [LibraryImport(LibName)]
-    public static partial void task_state(TaskId id, TaskState* state);
+    public static partial void task_state(NativeTaskId id, TaskState* state);
 
     [LibraryImport(LibName)]
     public static partial ulong network_get_self();
@@ -46,10 +46,10 @@ internal static unsafe partial class NativeMethods
     public static partial void network_stat(ulong node, NetworkStat* stat);
 
     [LibraryImport(LibName)]
-    public static partial void network_run(ulong node, TaskId* dest, RequestInfoNative* info, long info_count);
+    public static partial void network_run(ulong node, NativeTaskId* dest, RequestInfoNative* info, long info_count);
 
     [LibraryImport(LibName)]
-    public static partial void network_stop(TaskId id, ulong cancel_code);
+    public static partial void network_stop(NativeTaskId id, ulong cancel_code);
 
     [LibraryImport(LibName)]
     public static partial long network_open_connection(PeerAddrNative* addr);
@@ -58,21 +58,24 @@ internal static unsafe partial class NativeMethods
     public static partial void network_quit();
 
     [LibraryImport(LibName)]
+    public static partial ulong list_modules(ulong *ids, ulong max_size);
+
+    [LibraryImport(LibName)]
     public static partial ModuleNative* get_module(ulong id);
 
     [LibraryImport(LibName)]
-    public static partial void* config_start();
+    public static partial nint config_start();
 
     [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
-    public static partial void config_add_int(void* cfg, string key, long val);
+    public static partial void config_add_int(nint cfg, string key, long val);
 
     [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
-    public static partial void config_add_float(void* cfg, string key, double val);
+    public static partial void config_add_float(nint cfg, string key, double val);
 
     [LibraryImport(LibName, StringMarshalling = StringMarshalling.Utf8)]
-    public static partial void config_add_str(void* cfg, string key, string val);
+    public static partial void config_add_str(nint cfg, string key, string val);
 
     [LibraryImport(LibName)]
-    public static partial long init_systems(void* cfg);
+    public static partial long init_systems(nint cfg);
 }
 

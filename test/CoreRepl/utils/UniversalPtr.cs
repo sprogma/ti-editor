@@ -27,8 +27,13 @@ public readonly unsafe struct UniversalPtr
     public float GetF32(long offset = 0) => *(float*)(_ptr + offset);
     public double GetF64(long offset = 0) => *(double*)(_ptr + offset);
 
+    public Operation GetOp(long offset = 0) => new(new OperationHandle(GetU64()));
+
     public UniversalPtr GetPtr(long offset = 0) => new(*(void**)(_ptr + offset));
-    public UniversalPtr PtrFromOffset(long offset = 0) => new((void*)(_ptr + offset));
+    public UniversalPtr Offset(long offset = 0) => new((void*)(_ptr + offset));
+    
+    public ulong AsU64() => (ulong)_ptr;
+    public long AsI64() => (long)_ptr;
 
     public string? GetCString(long offset = 0)
     {
@@ -36,17 +41,17 @@ public readonly unsafe struct UniversalPtr
         return strPtr == null ? null : Marshal.PtrToStringUTF8((IntPtr)strPtr);
     }
 
-    public byte[] GetBytes(long offset, int count)
+    public byte[] GetBytes(long offset, ulong count)
     {
-        if (_ptr == null || count <= 0) return Array.Empty<byte>();
+        if (_ptr == null || count > int.MaxValue) return Array.Empty<byte>();
         var res = new byte[count];
-        new ReadOnlySpan<byte>(_ptr + offset, count).CopyTo(res);
+        new ReadOnlySpan<byte>(_ptr + offset, (int)count).CopyTo(res);
         return res;
     }
 
-    public long[] GetI64Array(long offset, long count)
+    public long[] GetI64Array(long offset, ulong count)
     {
-        if (_ptr == null || count <= 0) return Array.Empty<long>();
+        if (_ptr == null || count > int.MaxValue) return Array.Empty<long>();
         var res = new long[count];
         new ReadOnlySpan<long>(_ptr + offset, (int)count).CopyTo(res);
         return res;

@@ -276,8 +276,8 @@ $APP_LIBS    = $IsWindows ? @("$PSScriptRoot/build/core.lib") : @("-Lbuild", "-l
 
 $rcFile = "$PSScriptRoot/version.rc"
 $rcText = Get-Content -Raw $rcFile
-if ($rcText -match '#define\s+V_MAJ\s+(\d+)[\s\S]*?#define\s+V_MIN\s+(\d+)[\s\S]*?#define\s+V_PAT\s+(\d+)[\s\S]*?#define\s+V_BLD\s+(\d+)') {
-    $vMajor, $vMinor, $vPatch, $vBuild = $Matches[1..4]
+if ($rcText -match '#define\s+V_MAJ\s+(\d+)[\s\S]*?#define\s+V_MIN\s+(\d+)[\s\S]*?#define\s+V_BLD\s+(\d+)[\s\S]*?#define\s+V_REV\s+(\d+)') {
+    $vMajor, $vMinor, $vBuild, $vRevision = $Matches[1..4]
 } else {
     throw "Cannot find FILEVERSION in $rcFile"
 }
@@ -291,7 +291,7 @@ if ($IsWindows) {
     )
 }
 else {
-    $soFull = "$CoreOut.$vMajor.$vMinor.$vPatch"
+    $soFull = "$CoreOut.$vMajor.$vMinor.$vBuild"
     $soMaj  = "$CoreOut.$vMajor"
     $CoreOut = $soFull
     $CORE_LFLAGS += @("-Wl,-soname,$soMaj")

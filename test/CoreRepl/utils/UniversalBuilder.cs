@@ -51,6 +51,8 @@ public sealed unsafe class UniversalBuilder : IDisposable
     public UniversalBuilder AddU64(ulong val) { Align(8); AddBytes(BitConverter.GetBytes(val)); return this; }
     public UniversalBuilder AddF32(float val) { Align(4); AddBytes(BitConverter.GetBytes(val)); return this; }
     public UniversalBuilder AddF64(double val) { Align(8); AddBytes(BitConverter.GetBytes(val)); return this; }
+    
+    public UniversalBuilder AddOp(Operation val) { AddU64(val.Handle.Id); return this; }
 
     public UniversalBuilder AddPtr(UniversalBuilder? child)
     {
@@ -66,6 +68,18 @@ public sealed unsafe class UniversalBuilder : IDisposable
         return this;
     }
 
+    public UniversalBuilder AddBytes(ReadOnlySpan<byte> data)
+    {
+        foreach (var b in data) _buffer.Add(b);
+        return this;
+    }
+
+    public UniversalBuilder AddInlineString(string str)
+    {
+        AddBytes(Encoding.UTF8.GetBytes(str));
+        return this;
+    }
+
     public UniversalBuilder AddCString(string? str)
     {
         if (str == null) return AddPtr(null);
@@ -76,14 +90,8 @@ public sealed unsafe class UniversalBuilder : IDisposable
 
     public UniversalBuilder AddInlineCString(string str)
     {
-        AddBytes(Encoding.UTF8.GetBytes(str));
+        AddInlineString(str);
         _buffer.Add(0);
-        return this;
-    }
-
-    public UniversalBuilder AddBytes(ReadOnlySpan<byte> data)
-    {
-        foreach (var b in data) _buffer.Add(b);
         return this;
     }
 

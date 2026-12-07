@@ -10,15 +10,21 @@
     
     PowerShellVersion = '7.5'
 
-    RequiredAssemblies = @(
+    NestedModules     = @(
         'CoreRepl.dll'
     )
 
+    RequiredAssemblies = @()
+
     FunctionsToExport = @(
-        'New-Operation'
         'Test-Core'
     )
     CmdletsToExport   = @(
+        'New-Aboba'
+        'New-Text'
+        
+        'Get-Text'
+        'Get-Offset'
     )
     VariablesToExport = @(
     )

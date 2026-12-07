@@ -5,20 +5,21 @@ function Init-Repl {
         [string]$ModuleVersion
     )
     
-    $CRc   = $PSStyle.Foreground.BrightCyan
-    $CRr   = $PSStyle.Foreground.BrightRed
-    $CRb   = $PSStyle.Foreground.BrightBlue
-    $CRg  = $PSStyle.Foreground.BrightGreen
-    $CRw   = $PSStyle.Foreground.BrightBlack
-    $CRz  = $PSStyle.Reset
-    $CRn  = ''
+    $CRc = $PSStyle.Foreground.BrightCyan
+    $CRr = $PSStyle.Foreground.BrightRed
+    $CRb = $PSStyle.Foreground.BrightBlue
+    $CRg = $PSStyle.Foreground.BrightGreen
+    $CRd = $PSStyle.Foreground.BrightBlack
+    $CRy = $PSStyle.Foreground.BrightYellow
+    $CRz = $PSStyle.Reset
+    $CRn = ''
     
     $w = ($Host.UI.RawUI.WindowSize.Width) ?? 80
     
-    function center ([string]$s) {
+    function center ([string]$s, [string]$fill = ' ') {
         $lp = [math]::Max(0, [math]::Floor(($w - $s.Length) / 2))
         $rp = [math]::Max(0, $w - $s.Length - $lp)
-        return (' ' * $lp) + $s + (' ' * $rp)
+        return ($fill * $lp) + $s + ($fill * $rp)
     }
 
     $ConfigPath = [System.IO.Path]::GetFullPath("$PSScriptRoot/../config.ps1")
@@ -27,7 +28,7 @@ function Init-Repl {
     }
 
     # create config here to load library BEFORE getting it's version
-    $cfg = [CoreConfig]::new()
+    $cfg = [Config]::new()
 
     $mod = (Get-Process -Id $PID).Modules | ? { $_.ModuleName -match '^(lib)?core\.(dll|so)' }
     Write-Host "$($mod.Count) modules:"
@@ -42,13 +43,14 @@ function Init-Repl {
     
     $text = "my text"
     $pad  = [math]::Floor(($w + $text.Length) / 2)
-    Write-Host "$CRc$('=' * $w)$CRz"
-    Write-Host "$CRc$(center '<< repl >>')$CRz"
+    Write-Host "$CRc$(center '<< ReplCore Editor >>' '=')$CRz"
     Write-Host "$CRn    ReplCore version:     $ModuleVersion $CRz"
     Write-Host "$CRn    Editor Core version:  $CoreVersion   $CRz"
     Write-Host "$CRn    Pwsh version:         $PwshVersion   $CRz"
     Write-Host "$CRn    Config file:          $ConfigPath    $CRz"
-    Write-Host "$CRc$('=' * $w)$CRz"
+    Write-Host "$CRc$(center '' '=')$CRz"
+
+    # load configuration & init
 
     & {        
         function Add-Str {
@@ -63,13 +65,37 @@ function Init-Repl {
             param ([string]$Key, [double[]]$Value)
             foreach ($v in $Value) { $cfg.AddFloat($Key, $v) }
         }
+        function Add-Module {
+            param ([string]$Path)
+            Add-Str module.path $Path
+        }
 
         & $ConfigPath | Out-Null
     }
     
     $initRes = $cfg.InitSystems()
     if ($initRes -ne 0) {
+        Write-Host "${CRr}ReplCore initialization failed:$CRz"
+        Write-Host "${CRr}Init systems call was failed with code $initRes$CRz"
         throw "Init systems failed with code $initRes"
     }
+
+    # check for wrappers
+    $supported = [ModuleWrappersRegistry]::SupportedModules
+    $mods = [Module]::List() | % Info
+    foreach ($mod in $mods) {
+        Write-Host "Using Module [$($mod.Id)] $CRy$($mod.Name)$CRz version $($mod.Version) ${CRd}from $($mod.LoadedPath)$CRz"
+    }
+    foreach ($mod in $mods) {
+        $value = $null
+        if ($supported.TryGetValue($mod.Id, [ref]$value)) {
+            if (!$value.Supports($mod.Version)) {
+                Write-Host "${CRr}Warning:${CRz} ${CRy}Module [$($mod.Id)] has outdated available ReplCore wrappers: available versions from $($value.Min) to $($value.Max), got $($mod.Version)$CRz"
+            }
+        } else {
+            Write-Host "${CRr}Warning:${CRz} Module [$($mod.Id)] has no available ReplCore wrappers."
+        }
+    }
+    
     Write-Host "System configuration succeeded" -Fore green
 }

@@ -1,16 +1,16 @@
 
 #define V_MAJ 5
 #define V_MIN 2
-#define V_PAT 3
-#define V_BLD 0
+#define V_BLD 3
+#define V_REV 0
 
 #define S_(x) #x
 #define S(x)  S_(x)
-#define V_STR S(V_MAJ) "." S(V_MIN) "." S(V_PAT) "." S(V_BLD)
+#define V_STR S(V_MAJ) "." S(V_MIN) "." S(V_BLD) "." S(V_REV)
 
 1 VERSIONINFO
-FILEVERSION     V_MAJ,V_MIN,V_PAT,V_BLD
-PRODUCTVERSION  V_MAJ,V_MIN,V_PAT,V_BLD
+FILEVERSION     V_MAJ,V_MIN,V_BLD,V_REV
+PRODUCTVERSION  V_MAJ,V_MIN,V_BLD,V_REV
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          0x40004L

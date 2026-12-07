@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace CoreApiWrapper;
 
+// Export for powershell
 public enum TaskStateType : int
 {
     RunningLocal = 0,
@@ -11,21 +12,21 @@ public enum TaskStateType : int
     Consumed = 4
 }
 
-public enum PeerAddrType : int
+internal enum PeerAddrType : int
 {
     DirectIp = 0,
     NatPunch = 1
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct OperationNative
+internal unsafe struct OperationNative
 {
     public ulong type;
     public void* self;
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct IOperationNative
+internal unsafe struct IOperationNative
 {
     public ulong module;
     public void* resolve_anchor;
@@ -40,7 +41,7 @@ public unsafe struct IOperationNative
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct IStatisticNative
+internal unsafe struct IStatisticNative
 {
     public ulong module;
     public void* calc;
@@ -51,18 +52,18 @@ public unsafe struct IStatisticNative
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct TaskId
+internal struct NativeTaskId
 {
     public ulong node;
     public ulong id;
 
     public bool IsValid => node != ulong.MaxValue || id != ulong.MaxValue;
-    public static TaskId Invalid => new() { node = ulong.MaxValue, id = ulong.MaxValue };
+    public static NativeTaskId Invalid => new() { node = ulong.MaxValue, id = ulong.MaxValue };
     public override string ToString() => IsValid ? $"Task({node}:{id})" : "Task(Invalid)";
 }
 
 [StructLayout(LayoutKind.Explicit)]
-public unsafe struct RequestInfoNative
+internal unsafe struct RequestInfoNative
 {
     [FieldOffset(0)] public ulong request_type;
     [FieldOffset(8)] public ulong args_size;
@@ -71,7 +72,7 @@ public unsafe struct RequestInfoNative
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct TaskState
+internal struct TaskState
 {
     public TaskStateType state;
     public long priority;
@@ -81,7 +82,7 @@ public struct TaskState
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct NetworkStat
+internal struct NetworkStat
 {
     public double idle_power;
     public long ping;
@@ -91,7 +92,7 @@ public struct NetworkStat
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 96)]
-public unsafe struct PeerAddrNative
+internal unsafe struct PeerAddrNative
 {
     [FieldOffset(0)] public PeerAddrType type;
 
@@ -105,11 +106,24 @@ public unsafe struct PeerAddrNative
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public unsafe struct ModuleNative
+internal unsafe struct NativeVersion
+{
+    public int Major;
+    public int Minor;
+    public int Build;
+    public int Revision;
+
+    public Version ToVersion() {
+        return new(Major, Minor, Build, Revision);
+    }
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct ModuleNative
 {
     public ulong id;
     public byte* name;
     public byte* loaded_path;
-    public ulong version;
+    public NativeVersion version;
 }
 

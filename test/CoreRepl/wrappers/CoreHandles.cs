@@ -1,32 +1,21 @@
-using System;
 using System.Runtime.InteropServices;
 using System.Text;
 
 namespace CoreApiWrapper;
 
-public sealed class OperationRetryException : Exception
+internal sealed class OperationRetryException : Exception
 {
     public ulong OperationId { get; }
     public OperationRetryException(ulong opId) : base($"Operation {opId} is still downloading/loading (RETRY).") => OperationId = opId;
 }
 
-public sealed class OperationNotFoundException : Exception
+internal sealed class OperationNotFoundException : Exception
 {
     public ulong OperationId { get; }
     public OperationNotFoundException(ulong opId) : base($"Operation {opId} is invalid or not found (ERROR).") => OperationId = opId;
 }
 
-public sealed unsafe class CoreConfig
-{
-    private readonly void* _cfg = NativeMethods.config_start();
-
-    public void AddInt(string key, long val) { NativeMethods.config_add_int(_cfg, key, val); }
-    public void AddFloat(string key, double val) { NativeMethods.config_add_float(_cfg, key, val); }
-    public void AddString(string key, string val) { NativeMethods.config_add_str(_cfg, key, val); }
-    public long InitSystems() => NativeMethods.init_systems(_cfg);
-}
-
-public sealed unsafe class OperationHandle
+internal sealed unsafe class OperationHandle
 {
     public ulong Id { get; }
 
@@ -46,6 +35,19 @@ public sealed unsafe class OperationHandle
         {
             NativeMethods.deserialize_operation(typeId, opId, ptr, (ulong)data.Length);
         }
+    }
+
+    public ulong GetTypeId(bool noLoad = false) 
+    {
+        OperationNative localOp;
+        int res = noLoad
+            ? NativeMethods.get_operation_no_load(Id, &localOp)
+            : NativeMethods.get_operation(Id, &localOp);
+
+        if (res == 1) throw new OperationRetryException(Id);
+        if (res != 0) throw new OperationNotFoundException(Id);
+
+        return localOp.type;
     }
 
     private void Resolve(out OperationNative op, out IOperationNative* vtable, bool noLoad = false)
@@ -79,7 +81,6 @@ public sealed unsafe class OperationHandle
             actual = vtable->get_deps(op.self, ptr, initialCap);
         }
 
-        if (actual == 0) return Array.Empty<ulong>();
         if (actual <= initialCap) return buffer[..(int)actual];
 
         buffer = new ulong[actual];
@@ -104,7 +105,6 @@ public sealed unsafe class OperationHandle
             actual = vtable->serialize(op.self, ptr, initialCap);
         }
 
-        if (actual == 0) return Array.Empty<byte>();
         if (actual <= initialCap) return buffer[..(int)actual];
 
         buffer = new byte[actual];
@@ -123,16 +123,16 @@ public sealed unsafe class OperationHandle
     }
 }
 
-public sealed unsafe class TaskHandle : IDisposable
+internal sealed unsafe class TaskHandle : IDisposable
 {
     private void* _statPtr;
     private bool _resultFetched;
     private bool _disposed;
 
-    public TaskId Id { get; }
+    public NativeTaskId Id { get; }
     public ulong StatisticId { get; }
 
-    public TaskHandle(TaskId id, ulong statisticId)
+    public TaskHandle(NativeTaskId id, ulong statisticId)
     {
         Id = id;
         StatisticId = statisticId;
@@ -140,6 +140,7 @@ public sealed unsafe class TaskHandle : IDisposable
 
     public TaskState GetState()
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         TaskState st;
         NativeMethods.task_state(Id, &st);
         return st;
@@ -173,6 +174,8 @@ public sealed unsafe class TaskHandle : IDisposable
 
     public byte[]? SerializeResult()
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        
         if (!TryGetResult(out var ptr)) return null;
         if (ptr.IsNull) return Array.Empty<byte>();
 
@@ -189,7 +192,6 @@ public sealed unsafe class TaskHandle : IDisposable
             actual = vtable->serialize((void*)ptr.Raw, outPtr, initialCap);
         }
 
-        if (actual == 0) return Array.Empty<byte>();
         if (actual <= initialCap) return buffer[..(int)actual];
 
         buffer = new byte[actual];
@@ -218,13 +220,11 @@ public sealed unsafe class TaskHandle : IDisposable
     }
 }
 
-public sealed record ModuleInfo(ulong Id, string Name, string LoadedPath, ulong Version);
-
-public static unsafe class CoreNetwork
+internal static unsafe class CoreNetwork
 {
     public static ulong GetSelfNode() => NativeMethods.network_get_self();
 
-    public static ulong[] ListNodes()
+    public static ulong[] ListNode()
     {
         const ulong initialCap = 8;
         ulong[] nodes = new ulong[initialCap];
@@ -235,7 +235,6 @@ public static unsafe class CoreNetwork
             actual = NativeMethods.network_list(ptr, initialCap);
         }
 
-        if (actual == 0) return Array.Empty<ulong>();
         if (actual <= initialCap) return nodes[..(int)actual];
 
         nodes = new ulong[actual];
@@ -283,7 +282,7 @@ public static unsafe class CoreNetwork
     {
         int count = requests.Length;
         var nativeReqs = new RequestInfoNative[count];
-        var destIds = new TaskId[count];
+        var destIds = new NativeTaskId[count];
 
         try
         {
@@ -298,7 +297,7 @@ public static unsafe class CoreNetwork
             }
 
             fixed (RequestInfoNative* reqPtr = nativeReqs)
-            fixed (TaskId* destPtr = destIds)
+            fixed (NativeTaskId* destPtr = destIds)
             {
                 NativeMethods.network_run(node, destPtr, reqPtr, count);
             }
@@ -320,6 +319,29 @@ public static unsafe class CoreNetwork
     }
 
     public static void Quit() => NativeMethods.network_quit();
+}
+
+internal sealed unsafe class CoreModules {
+    public static ulong[] ListModules()
+    {
+        const ulong initialCap = 8;
+        ulong[] nodes = new ulong[initialCap];
+        ulong actual;
+
+        fixed (ulong* ptr = nodes)
+        {
+            actual = NativeMethods.list_modules(ptr, initialCap);
+        }
+
+        if (actual <= initialCap) return nodes[..(int)actual];
+
+        nodes = new ulong[actual];
+        fixed (ulong* ptr = nodes)
+        {
+            actual = NativeMethods.list_modules(ptr, actual);
+        }
+        return nodes[..(int)actual];
+    }
 
     public static ModuleInfo? GetModule(ulong id)
     {
@@ -330,7 +352,7 @@ public static unsafe class CoreNetwork
             mod->id,
             Marshal.PtrToStringUTF8((IntPtr)mod->name) ?? string.Empty,
             Marshal.PtrToStringUTF8((IntPtr)mod->loaded_path) ?? string.Empty,  
-            mod->version
+            mod->version.ToVersion()
         );
     }
 }
