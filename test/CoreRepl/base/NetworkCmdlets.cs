@@ -8,7 +8,7 @@ namespace CoreApiWrapper.Network;
 
 [Cmdlet(VerbsCommunications.Connect, "Node", DefaultParameterSetName = "Direct")]
 [OutputType(typeof(NetworkNode))]
-public class ConnectNodeCommand : OperationBaseCmdlet
+public class ConnectNodeCommand : PSCmdlet
 {
     [Parameter(Mandatory = true, Position = 0, ParameterSetName = "Direct", ValueFromPipeline = true)]
     public IPEndPoint Address { get; set; } = null!;
@@ -30,7 +30,7 @@ public class ConnectNodeCommand : OperationBaseCmdlet
 
 [Cmdlet(VerbsCommon.Get, "Node")]
 [OutputType(typeof(NetworkNode))]
-public class GetNodeCommand : OperationBaseCmdlet
+public class GetNodeCommand : PSCmdlet
 {    
     protected override void EndProcessing()
     {

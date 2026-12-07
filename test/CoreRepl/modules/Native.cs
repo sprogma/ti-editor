@@ -2,13 +2,13 @@ using System.Management.Automation;
 using System.Text;
 using CoreApiWrapper;
 
-[assembly: ModuleWrapper(0xAB0BA, "2.0", "2.1")]
+[assembly: ModuleWrapper(0xAB0BA, "2.0", "3.0")]
 
 namespace CoreApiWrapper.Native;
 
 [Cmdlet(VerbsCommon.New, "Aboba")]
 [OutputType(typeof(Operation))]
-public class NewAbobaCommand : OperationBaseCmdlet
+public class NewAbobaCommand : RootOperationBaseCmdlet
 {
     protected override void EndProcessing()
     {
@@ -18,7 +18,7 @@ public class NewAbobaCommand : OperationBaseCmdlet
 
 [Cmdlet(VerbsCommon.New, "Text")]
 [OutputType(typeof(Operation))]
-public class NewTextCommand : OperationBaseCmdlet
+public class NewTextCommand : RootOperationBaseCmdlet
 {
     [Parameter(Mandatory = true, Position = 0)]
     public string Text { get; set; } = null!;
@@ -31,23 +31,71 @@ public class NewTextCommand : OperationBaseCmdlet
     }
 }
 
-public sealed class GetTextStatistic : RefStatistic<string[]>
+[Cmdlet(VerbsCommon.Add, "Anchor")]
+[OutputType(typeof(Operation))]
+public class AddAnchorCommand : AddOperationBaseCmdlet
+{
+    [Parameter(Mandatory = true, Position = 0)]
+    public Anchor NewAnchor { get; set; }
+    
+    [Parameter(Mandatory = true, Position = 1)]
+    public Anchor BaseAnchor { get; set; }
+    
+    [Parameter(Mandatory = true, Position = 2)]
+    public long Offset { get; set; }
+    
+    protected override void ProcessRecord()
+    {
+        UniversalBuilder args = new();
+        args.AddOp(Operations);
+        args.AddU64(BaseAnchor.Id);
+        args.AddI64(Offset);
+        args.AddU64(NewAnchor.Id);
+        WriteObject(new Operation(OperationHandle.Create(57, args)));
+    }
+}
+
+[Cmdlet(VerbsCommon.Add, "Text")]
+[OutputType(typeof(Operation))]
+public class AddTextCommand : AddOperationBaseCmdlet
+{
+    [Parameter(Mandatory = true, Position = 0)]
+    public string Text { get; set; } = null!;
+    
+    [Parameter(Mandatory = true, Position = 1)]
+    public Anchor BaseAnchor { get; set; }
+    
+    [Parameter(Mandatory = true, Position = 2)]
+    public long Offset { get; set; }
+    
+    protected override void ProcessRecord()
+    {
+        UniversalBuilder args = new();
+        args.AddOp(Operations);
+        args.AddU64(BaseAnchor.Id);
+        args.AddI64(Offset);
+        args.AddInlineString(Text);
+        WriteObject(new Operation(OperationHandle.Create(58, args)));
+    }
+}
+
+public sealed class GetTextStatistic : RefStatistic<string>
 {
     internal GetTextStatistic(TaskHandle task) : base(task) { }
 
-    protected override string[] ParseResult(UniversalPtr ptr)
+    protected override string ParseResult(UniversalPtr ptr)
     {
         var count = ptr.GetI64(0);
         var data = ptr.Offset(8);
-        var answer = new string[count];
+        StringBuilder answer = new();
         for (long i = 0; i < count; ++i)
         {
             var segData = data.GetPtr(24 * i + 8);
             var segSize = data.GetU64(24 * i + 16);
             var bytes = segData.GetBytes(0, segSize);
-            answer[i] = Encoding.UTF8.GetString(bytes);
+            answer.Append(Encoding.UTF8.GetString(bytes));
         }
-        return answer;
+        return answer.ToString();
     }
 }
 

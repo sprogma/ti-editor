@@ -23,6 +23,9 @@
         'New-Aboba'
         'New-Text'
         
+        'Add-Text'
+        'Add-Anchor'
+        
         'Get-Text'
         'Get-Offset'
         

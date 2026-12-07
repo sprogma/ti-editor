@@ -5,7 +5,7 @@ using CoreApiWrapper;
 namespace CoreApiWrapper.Utilities;
 
 [Cmdlet(VerbsCommunications.Receive, "Stat")]
-public class ReceiveStatCommand : OperationBaseCmdlet
+public class ReceiveStatCommand : PSCmdlet
 {
     [Parameter(Mandatory = true, ValueFromPipeline = true)]
     public Statistic Statistics { get; set; } = null!;
