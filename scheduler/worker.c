@@ -191,6 +191,7 @@ TaskId start_local_task(TaskFunction fn, void *arg, i64 priority, TaskId proxy_i
         .t_execution_self = 0,
         .t_execution_wait = 0,
         .proxy_id = proxy_id,
+        .type = task_type,
         .local = {
             .fiber = malloc(sizeof(*task->local.fiber)),
             .priority = priority,
@@ -272,13 +273,12 @@ void bind_remote_task(TaskId proxy, TaskId remote) {
     rwl_unread(&ctx.lock);
 }
 
-void local_proxy_set_result(TaskId id, void *res) {
+bool local_proxy_set_result(TaskId id, void *res) {
     rwl_read(&ctx.lock);
 
     if (ctx.generations[CELL(id)] != GEN(id)) {
-        free(res);
         rwl_unread(&ctx.lock);
-        return;
+        return false;
     }
 
     Task *task = &ctx.tasks[CELL(id)].task;
@@ -286,17 +286,20 @@ void local_proxy_set_result(TaskId id, void *res) {
     void *expected_res = NULL;
     if (atomic_compare_exchange_strong_explicit(&task->result, &expected_res, res, memory_order_release, memory_order_relaxed))
     {
-        void *old_req = atomic_exchange_explicit(&task->remote.req_data, NULL, memory_order_acquire);
-        if (old_req && old_req != REQ_BUF_TAKEN) {
-            free(old_req);
+        void *expected = NULL;
+        if (atomic_compare_exchange_strong_explicit(&task->remote.req_data, &expected, NULL, memory_order_acquire, memory_order_relaxed)) {
+            atomic_store_explicit(&task->state, TaskStateType_Finished, memory_order_release);
+        } else {
+            rwl_unread(&ctx.lock);
+            return false;
         }
-
-        atomic_store_explicit(&task->state, TaskStateType_Finished, memory_order_release);
     } else {
-        free(res);
+        rwl_unread(&ctx.lock);
+        return false;
     }
 
     rwl_unread(&ctx.lock);
+    return true;
 }
 
 

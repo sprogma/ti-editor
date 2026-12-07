@@ -145,6 +145,8 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
                 info.args_ptr = msg->data + info.args_offset;
                 
                 // now info is fully prepared local info
+                net_log("%s:START_TASK Starting request: type=%lld size=%lld ptr=%p", v, info.request_type, info.args_size, info.args_ptr);
+                
                 AnswerStartTask ans;
                 ans.request_type = START_TASK | ANSWER_MASK;
                 random_bytes(&ans.guid, sizeof(ans.guid));
@@ -190,13 +192,17 @@ void on_incoming_message(Channel *ch, const byte *data, u32 len) {
                 assert(ist);
 
                 Stat *res = ist->deserialize(msg->data, data_size);
-                local_proxy_set_result(msg->task, res);
+                bool success = local_proxy_set_result(msg->task, res);
+                if (!success) {
+                    ist->unref(&res, 1);
+                }
 
                 // send ACK
                 AnswerRequestUpdateTaskResult ans;
                 ans.request_type = UPDATE_TASK_RESULT | ANSWER_MASK;
                 random_bytes(&ans.guid, sizeof(ans.guid));
                 ans.ack_task = msg->remote_task;
+                send_to_node(ans.ack_task.node, (byte *)&ans, sizeof(ans), true);
             } else {
                 send_to_node(msg->task.node, data, len, true);
             }

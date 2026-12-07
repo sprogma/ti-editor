@@ -38,6 +38,15 @@ void network_stat(NetworkNode node, NetworkStat *stat) {
         Peer *peer = hmget_ts(ctx.peers, node, tmp);
         rwl_unread(&ctx.peers_lock);
 
+        if (peer == NULL) {
+            stat->bandwidth = -1;
+            stat->ping = -1;
+            stat->idle_power = -1.0;
+            stat->free_ram = -1;
+            stat->free_disk = -1;
+            return;
+        }
+        
         fill_network_part(stat, peer);
 
         stat->idle_power = peer->stat.idle_power;

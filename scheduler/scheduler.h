@@ -19,7 +19,7 @@ void stop_local_task(TaskId id, u64 code);
 TaskId start_proxy();
 void init_remote_task(TaskId allocated_proxy_id, NetworkNode node, void *request, u64 request_size, TaskId remote_proxy_id, StatisticId task_type);
 void bind_remote_task(TaskId proxy, TaskId remote);
-void local_proxy_set_result(TaskId id, void *res);
+bool local_proxy_set_result(TaskId id, void *res);
 
 Stat *local_task_get_result(TaskId id, i32 *is_ready);
 
