@@ -1,5 +1,3 @@
-Write-Host ">>> [LOADER] Runspace=$([runspace]::DefaultRunspace.Id) | Modules=$((Get-Module CoreRepl).Count) | Command=$($MyInvocation.Line)" -ForegroundColor Cyan
-
 if (-not ('CoreApiWrapper.Config' -as [type])) {
     throw "Direct import of .psm1 is not working. Import manifest file: Import-Module '$PSScriptRoot\CoreRepl.psd1'"
 }
@@ -34,14 +32,6 @@ if ($manifest.VariablesToExport -and $manifest.VariablesToExport.Count -gt 0) {
 }
 if ($manifest.AliasesToExport -and $manifest.AliasesToExport.Count -gt 0) {
     $exportParams['Alias'] = $manifest.AliasesToExport
-}
-
-if ([CoreApiWrapper.Config]::TryBeginInit()) {
-    if (Get-Command -Name 'Init-Repl' -ErrorAction SilentlyContinue) {
-        Init-Repl -ModuleVersion $ModuleVersion
-    } else {
-        throw "Module initialization failed"
-    }
 }
 
 if ($exportParams.Count -gt 0) {

@@ -1,10 +1,9 @@
 using namespace CoreApiWrapper
 
-function Init-Repl {
+function Start-Repl {
     param(
-        [string]$ModuleVersion
+        [scriptblock]$Configuration
     )
-    
     $CRc = $PSStyle.Foreground.BrightCyan
     $CRr = $PSStyle.Foreground.BrightRed
     $CRb = $PSStyle.Foreground.BrightBlue
@@ -22,14 +21,13 @@ function Init-Repl {
         return ($fill * $lp) + $s + ($fill * $rp)
     }
 
-    $ConfigPath = [System.IO.Path]::GetFullPath("$PSScriptRoot/../config.ps1")
-    if (!(Test-Path $ConfigPath)) {
-        throw "$ConfigPath does not exists. Editor unable to start without configuration file"
-    }
-
     # create config here to load library BEFORE getting it's version
     $cfg = [Config]::new()
 
+    $ModuleVersion = (Get-Module -ListAvailable | ? {$_.Guid -eq "5e62fb67-b98f-4452-aac0-b6ede849c7cb"}).Version
+    if ($ModuleVersion.Count -gt 1) {
+        $ModuleVersion = $ModuleVersion[0]
+    }
     $mod = (Get-Process -Id $PID).Modules | ? { $_.ModuleName -match '^(lib)?core\.(dll|so)' }
     Write-Host "$($mod.Count) modules:"
     Write-Host "$mod"
@@ -47,30 +45,18 @@ function Init-Repl {
     Write-Host "$CRn    ReplCore version:     $ModuleVersion $CRz"
     Write-Host "$CRn    Editor Core version:  $CoreVersion   $CRz"
     Write-Host "$CRn    Pwsh version:         $PwshVersion   $CRz"
-    Write-Host "$CRn    Config file:          $ConfigPath    $CRz"
     Write-Host "$CRc$(center '' '=')$CRz"
 
     # load configuration & init
 
-    & {        
-        function Add-Str {
-            param ([string]$Key, [string[]]$Value)
-            foreach ($v in $Value) { $cfg.AddString($Key, $v) }
+    & {
+        $functionsToInject = @{
+            'Add-Str'    = { param ([string]$Key, [string[]]$Value) foreach ($v in $Value) { $cfg.AddString($Key, $v) } }
+            'Add-Int'    = { param ([string]$Key, [long[]]$Value) foreach ($v in $Value) { $cfg.AddInt($Key, $v) } }
+            'Add-Flt'    = { param ([string]$Key, [double[]]$Value) foreach ($v in $Value) { $cfg.AddFloat($Key, $v) } }
+            'Add-Module' = { param ([string]$Path) $cfg.AddString("module.path", $Path) }
         }
-        function Add-Int {
-            param ([string]$Key, [long[]]$Value)
-            foreach ($v in $Value) { $cfg.AddInt($Key, $v) }
-        }
-        function Add-Flt {
-            param ([string]$Key, [double[]]$Value)
-            foreach ($v in $Value) { $cfg.AddFloat($Key, $v) }
-        }
-        function Add-Module {
-            param ([string]$Path)
-            Add-Str module.path $Path
-        }
-
-        & $ConfigPath | Out-Null
+        $Configuration.InvokeWithContext($functionsToInject, @()) | Out-Null
     }
     
     $initRes = $cfg.InitSystems()

@@ -31,23 +31,23 @@ public class NewTextCommand : OperationBaseCmdlet
     }
 }
 
-
-public class GetTextStatistic : Statistic {
+public sealed class GetTextStatistic : RefStatistic<string[]>
+{
     internal GetTextStatistic(TaskHandle task) : base(task) { }
 
-    public string[] Result() {
-        var res = RawResult();
-        var count = res.GetI64(0);
-        var data = res.Offset(8);
-        List<string> answer = [];
-        for (long i = 0; i < count; ++i) {
-            var op = data.GetOp(24 * i);
-            var seg_data = data.GetPtr(24 * i + 8);
-            var seg_size = data.GetU64(24 * i + 16);
-            var bytes = seg_data.GetBytes(0, seg_size);
-            answer.Add(Encoding.UTF8.GetString(bytes));
+    protected override string[] ParseResult(UniversalPtr ptr)
+    {
+        var count = ptr.GetI64(0);
+        var data = ptr.Offset(8);
+        var answer = new string[count];
+        for (long i = 0; i < count; ++i)
+        {
+            var segData = data.GetPtr(24 * i + 8);
+            var segSize = data.GetU64(24 * i + 16);
+            var bytes = segData.GetBytes(0, segSize);
+            answer[i] = Encoding.UTF8.GetString(bytes);
         }
-        return answer.ToArray();
+        return answer;
     }
 }
 
@@ -111,10 +111,12 @@ public class GetTextCommand : StatisticBaseCmdlet
     }
 }
 
-public class GetOffsetStatistic : Statistic {
+public class GetOffsetStatistic : ValStatistic<long> {
     internal GetOffsetStatistic(TaskHandle task) : base(task) { }
 
-    public long Result() => RawResult().AsI64();
+    protected override long ParseResult(UniversalPtr ptr) {
+        return ptr.AsI64();
+    }
 }
 
 [Cmdlet(VerbsCommon.Get, "Offset")]

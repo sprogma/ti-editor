@@ -4,5 +4,3 @@ namespace CoreApiWrapper;
 
 public abstract class OperationBaseCmdlet : PSCmdlet {
 }
-
-

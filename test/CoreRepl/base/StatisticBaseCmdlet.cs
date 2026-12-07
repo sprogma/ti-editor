@@ -10,6 +10,3 @@ public abstract class StatisticBaseCmdlet : PSCmdlet {
     [Alias("On")]
     public NetworkNode OnNode { get; set; } = NetworkNode.Self();
 }
-
-
-

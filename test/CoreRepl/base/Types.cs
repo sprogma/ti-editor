@@ -27,6 +27,8 @@ public readonly record struct NetworkNode(ulong Id)
     
     public static NetworkNode Self() => new(CoreNetwork.GetSelfNode());
 
+    // public IPEndPoint Address() => new(CoreNetwork.GetAddress(Id));
+
     public NetworkNodeStats GetStats() => new(CoreNetwork.GetNodeStat(Id));
 
     public override string ToString() => $"NetworkNode<{Id}>";
@@ -52,24 +54,36 @@ public class Operation {
     public ulong TypeId => Handle.GetTypeId();
 }
 
-public abstract class Statistic : IDisposable {
+public abstract class Statistic : IDisposable
+{
     internal TaskHandle Task;
-    private bool _disposed = false;
-    
-    internal Statistic(TaskHandle task) { Task = task; }
-    
+    private bool _disposed;
+
+    internal Statistic(TaskHandle task) => Task = task;
+
     public TaskId TaskId => new(Task.Id);
     public ulong TypeId => Task.StatisticId;
-    
     public TaskStats State() => new(Task.GetState());
 
-    public UniversalPtr RawResult() { 
-        UniversalPtr res;       
-        while (!Task.TryGetResult(out res)) {
+    public UniversalPtr GetRawResult()
+    {
+        UniversalPtr result;
+        while (!Task.TryGetResult(out result)) {
             Thread.Sleep(10);
         }
-        return res;
+        return result;
     }
+    
+    public UniversalPtr? PollRawResult()
+    {
+        if (Task.TryGetResult(out var result)) {
+            return result;
+        }
+        return null;
+    }
+    
+    public abstract object GetGenericResult();
+    public abstract object? PollGenericResult();
 
     public void Dispose()
     {
@@ -79,6 +93,42 @@ public abstract class Statistic : IDisposable {
         GC.SuppressFinalize(this);
     }
 }
+
+public abstract class RefStatistic<TResult> : Statistic where TResult : class
+{
+    internal RefStatistic(TaskHandle task) : base(task) { }
+
+    public TResult GetResult() => ParseResult(GetRawResult());
+    public TResult? PollResult()
+    {
+        var res = PollRawResult();
+        return res.HasValue ? ParseResult(res.Value) : null;
+    }
+
+    public override object GetGenericResult() => GetResult();
+    public override object? PollGenericResult() => PollResult();
+
+    protected abstract TResult ParseResult(UniversalPtr ptr);
+}
+
+public abstract class ValStatistic<TResult> : Statistic where TResult : struct
+{
+    internal ValStatistic(TaskHandle task) : base(task) { }
+
+    public TResult GetResult() => ParseResult(GetRawResult());
+    public TResult? PollResult()
+    {
+        var res = PollRawResult();
+        return res.HasValue ? ParseResult(res.Value) : null;
+    }
+
+    public override object GetGenericResult() => GetResult();
+    public override object? PollGenericResult() => PollResult();
+
+    protected abstract TResult ParseResult(UniversalPtr ptr);
+}
+
+
 
 public class NetworkNodeStats
 {

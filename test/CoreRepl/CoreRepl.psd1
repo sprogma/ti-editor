@@ -17,7 +17,7 @@
     RequiredAssemblies = @()
 
     FunctionsToExport = @(
-        'Test-Core'
+        'Start-Repl'
     )
     CmdletsToExport   = @(
         'New-Aboba'
@@ -25,6 +25,11 @@
         
         'Get-Text'
         'Get-Offset'
+        
+        'Connect-Node'
+        'Get-Node'
+        
+        'Receive-Stat'
     )
     VariablesToExport = @(
     )
