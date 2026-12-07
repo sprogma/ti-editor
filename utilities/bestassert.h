@@ -29,7 +29,7 @@ typedef enum {
 
 bestassert_action_t bestassert_handle(
     const char *file, int line, const char *function,
-    const char *expr, int count, const char *signal_name, int is_fatal);
+    const char *expr, int count, const char *signal_name, int is_fatal, int is_assert);
 
 #ifdef __cplusplus
 }
@@ -43,7 +43,7 @@ bestassert_action_t bestassert_handle(
             int _ba_new = atomic_fetch_add_explicit(&_ba_count, 1, memory_order_relaxed) + 1; \
             bestassert_action_t _ba_act = bestassert_handle(                                  \
                 __FILE__, __LINE__, __PRETTY_FUNCTION__,                                      \
-                #expr, _ba_new, NULL, 0);                                                     \
+                #expr, _ba_new, NULL, 0, 1);                                                  \
             if (_ba_act == BESTASSERT_ACTION_TERMINATE)      exit(3);                         \
             if (_ba_act == BESTASSERT_ACTION_IGNORE_ALWAYS)  _ba_ignore = 1;                  \
         }                                                                                     \
@@ -53,7 +53,7 @@ bestassert_action_t bestassert_handle(
     do {                                                                                      \
         bestassert_action_t _ba_act = bestassert_handle(                                      \
             __FILE__, __LINE__, __PRETTY_FUNCTION__,                                          \
-            "<panic>", 1, NULL, 1);                                                           \
+            "<panic>", 1, NULL, 1, 0);                                                        \
         if (_ba_act == BESTASSERT_ACTION_TERMINATE)      exit(3);                             \
         puts("Unable to continue from panic");                                                \
         exit(3);                                                                              \
@@ -148,13 +148,36 @@ static int ba_write_py(const char *path, unsigned long pid, const char *add_code
     FILE *f = fopen(path, "w");
     if (!f) return -1;
     fprintf(f,
-        "import lldb\n"
+        "import os\n"
+        "import sys\n"
+        "import threading\n"
+        "def start_filter():\n"
+        "    if getattr(start_filter, '_initialized', False):\n"
+        "        return\n"
+        "    start_filter._initialized = True\n"
+        "    orig_stderr_fd = os.dup(2)\n"
+        "    r_fd, w_fd = os.pipe()\n"
+        "    os.dup2(w_fd, 2)\n"
+        "    os.close(w_fd)\n"
+        "    sys.stderr = os.fdopen(orig_stderr_fd, 'w', encoding='utf-8', errors='replace', buffering=1)\n"
+        "    real_stderr = os.fdopen(orig_stderr_fd, 'wb', buffering=0, closefd=False)\n"
+        "    target_bytes = b'which does not have a complete definition.'\n"
+        "    def reader():\n"
+        "        with os.fdopen(r_fd, 'rb') as pipe_in:\n"
+        "            for line in pipe_in:\n"
+        "                if target_bytes not in line:\n"
+        "                    real_stderr.write(line)\n"
+        "                    real_stderr.flush()\n"
+        "    t = threading.Thread(target=reader, daemon=True)\n"
+        "    t.start()\n"
+        "    start_filter._thread = t\n"
+        "start_filter()\n"
         "target = lldb.debugger.CreateTarget('')\n"
         "target.AttachToProcessWithID(lldb.SBListener(), %lu, lldb.SBError())\n"
         "process = target.GetProcess()\n"
-        "found = False\n"
+        "foundSymbols = False\n"
         "for ti in range(process.GetNumThreads()):\n"
-        "    if found:\n"
+        "    if foundSymbols:\n"
         "        break\n"
         "    t = process.GetThreadAtIndex(ti)\n"
         "    for i in range(t.GetNumFrames()):\n"
@@ -163,10 +186,12 @@ static int ba_write_py(const char *path, unsigned long pid, const char *add_code
         "            process.SetSelectedThread(t)\n"
         "            if i + 1 < t.GetNumFrames():\n"
         "                t.SetSelectedFrame(i + 1)\n"
-        "            found = True\n"
+        "            foundSymbols = True\n"
         "            break\n"
-        "if not found:\n"
+        "if not foundSymbols:\n"
         "    print('\\033[33mWARING: Cannot find symbols in any thread backtrace. The program is probably compiled without debug info. Auto detecting frame was disabled\\033[0m')\n"
+
+
         "%s\n",
         pid, add_code);
     fclose(f);
@@ -195,7 +220,7 @@ static void ba_unlink(const char *path)
 #endif
 }
 
-static void ba_lldb_print_backtrace(void)
+static void ba_lldb_print_backtrace(int is_assert)
 {
     fflush(stdout);
     fflush(stderr);
@@ -210,12 +235,220 @@ static void ba_lldb_print_backtrace(void)
 #endif
 
     if (ba_mktemp(py_path) < 0) return;
-    if (ba_write_py(py_path, pid, 
-                     "t = lldb.debugger.GetSelectedTarget().GetProcess().GetSelectedThread()\n"
-                     "print(f\"\\n* thread #{t.GetIndexID()}, name = '{t.GetName() or 'unnamed'}'\")\n"
-                     "frames = list(process.GetSelectedThread()); idx = next((i for i, f in enumerate(frames) if 'bestassert_handle' in (f.GetFunctionName() or '')), -1); print('\\n'.join(f'    {str(f)}' for f in frames[idx+1:]), flush=True)\n"
-                     "lldb.debugger.HandleCommand(\"fr se -r 0\")\n"
-                     "lldb.SBDebugger.SetInternalVariable(\"auto-confirm\", \"true\", lldb.debugger.GetInstanceName())\n") < 0) goto done;
+
+#define COMMON_STACK_TRACE \
+                    "t = lldb.debugger.GetSelectedTarget().GetProcess().GetSelectedThread()\n" \
+                    "print(f\"\\n* thread #{t.GetIndexID()}, name = '{t.GetName() or 'unnamed'}'\")\n" \
+                    "frames = list(process.GetSelectedThread()); idx = next((i for i, f in enumerate(frames) if 'bestassert_handle' in (f.GetFunctionName() or '')), -1); print('\\n'.join(f'    {str(f)}' for f in frames[idx+1:]), flush=True)\n" \
+                    "lldb.debugger.HandleCommand(\"fr se -r 0\")\n" \
+                    "lldb.SBDebugger.SetInternalVariable(\"auto-confirm\", \"true\", lldb.debugger.GetInstanceName())\n"
+    if (!is_assert && ba_write_py(py_path, pid, COMMON_STACK_TRACE) < 0) goto done;
+    if (is_assert && 
+        ba_write_py(py_path, pid,
+                    COMMON_STACK_TRACE
+#undef COMMON_STACK_TRACE
+                    "if foundSymbols:\n"
+                    "    import re, os\n"
+                    "    def fmt_val(v, depth=0):\n"
+                    "        if not v.IsValid():\n"
+                    "            return '<invalid>'\n"
+                    "        if v.GetValue() is not None:\n"
+                    "            return v.GetValue()\n"
+                    "        if v.GetSummary() is not None:\n"
+                    "            return v.GetSummary()\n"
+                    "        n = v.GetNumChildren()\n"
+                    "        if n > 0:\n"
+                    "            if depth > 2:\n"
+                    "                return '{...}'\n"
+                    "            parts = []\n"
+                    "            for idx in range(min(n, 16)):\n"
+                    "                ch = v.GetChildAtIndex(idx)\n"
+                    "                cname = ch.GetName()\n"
+                    "                cval = fmt_val(ch, depth + 1)\n"
+                    "                parts.append(f'{cname} = {cval}' if cname else cval)\n"
+                    "            if n > 16:\n"
+                    "                parts.append('...')\n"
+                    "            return '{ ' + ', '.join(parts) + ' }'\n"
+                    "        s = str(v)\n"
+                    "        return s.split(' = ', 1)[1] if ' = ' in s else s\n"
+                    "\n"
+                    "    def format_var_tree(label, val):\n"
+                    "        tname = val.GetTypeName() or ''\n"
+                    "        lines = [f'  \\033[36m{label}\\033[0m \\033[90m({tname})\\033[0m = {fmt_val(val)}']\n"
+                    "        cur = val\n"
+                    "        chain = []\n"
+                    "        seen_addrs = set()\n"
+                    "        for _ in range(6):\n"
+                    "            if not cur.IsValid() or not cur.TypeIsPointerType():\n"
+                    "                break\n"
+                    "            addr = cur.GetValueAsUnsigned(0)\n"
+                    "            if addr == 0 or addr in seen_addrs:\n"
+                    "                break\n"
+                    "            seen_addrs.add(addr)\n"
+                    "            pt = cur.GetType().GetPointeeType()\n"
+                    "            if pt.IsValid() and pt.GetBasicType() == lldb.eBasicTypeVoid:\n"
+                    "                break\n"
+                    "            deref = cur.Dereference()\n"
+                    "            if not deref.IsValid() or deref.GetError().Fail():\n"
+                    "                break\n"
+                    "            dtname = deref.GetTypeName() or ''\n"
+                    "            dval = fmt_val(deref)\n"
+                    "            if '<invalid>' in dval:\n"
+                    "                break\n"
+                    "            chain.append((dtname, dval))\n"
+                    "            cur = deref\n"
+                    "        for idx, (dt, dv) in enumerate(chain):\n"
+                    "            branch = '\\u2514\\u2500' if idx == len(chain) - 1 else '\\u251c\\u2500'\n"
+                    "            lines.append(f'    \\033[90m{branch} ({dt})\\033[0m = {dv}')\n"
+                    "        return '\\n'.join(lines)\n"
+                    "\n"
+                    "    def find_top_cmp(expr):\n"
+                    "        p_depth = 0\n"
+                    "        b_depth = 0\n"
+                    "        c_depth = 0\n"
+                    "        in_str = None\n"
+                    "        esc = False\n"
+                    "        i = 0\n"
+                    "        ops = []\n"
+                    "        while i < len(expr):\n"
+                    "            ch = expr[i]\n"
+                    "            if esc:\n"
+                    "                esc = False\n"
+                    "                i += 1\n"
+                    "                continue\n"
+                    "            if ch == '\\\\':\n"
+                    "                esc = True\n"
+                    "                i += 1\n"
+                    "                continue\n"
+                    "            if in_str:\n"
+                    "                if ch == in_str:\n"
+                    "                    in_str = None\n"
+                    "                i += 1\n"
+                    "                continue\n"
+                    "            if ch in ('\"', \"'\"):\n"
+                    "                in_str = ch\n"
+                    "            elif ch == '(':\n"
+                    "                p_depth += 1\n"
+                    "            elif ch == ')':\n"
+                    "                p_depth = max(0, p_depth - 1)\n"
+                    "            elif ch == '[':\n"
+                    "                b_depth += 1\n"
+                    "            elif ch == ']':\n"
+                    "                b_depth = max(0, b_depth - 1)\n"
+                    "            elif ch == '{':\n"
+                    "                c_depth += 1\n"
+                    "            elif ch == '}':\n"
+                    "                c_depth = max(0, c_depth - 1)\n"
+                    "            elif p_depth == 0 and b_depth == 0 and c_depth == 0:\n"
+                    "                two = expr[i:i+2]\n"
+                    "                if two in ('==', '!=', '<=', '>='):\n"
+                    "                    ops.append((i, i+2, two))\n"
+                    "                    i += 2\n"
+                    "                    continue\n"
+                    "                elif ch in ('<', '>') and two not in ('<<', '>>') and (i == 0 or expr[i-1] not in ('-', '<', '>')):\n"
+                    "                    ops.append((i, i+1, ch))\n"
+                    "            i += 1\n"
+                    "        if len(ops) == 1:\n"
+                    "            s, e, op = ops[0]\n"
+                    "            return expr[:s].strip(), op, expr[e:].strip()\n"
+                    "        return None\n"
+                    "\n"
+                    "    frame = process.GetSelectedThread().GetSelectedFrame()\n"
+                    "    le = frame.GetLineEntry()\n"
+                    "    if le.IsValid() and le.GetFileSpec().IsValid():\n"
+                    "        fs = le.GetFileSpec()\n"
+                    "        path = fs.fullpath or os.path.join(fs.GetDirectory() or '', fs.GetFilename() or '')\n"
+                    "        line_num = le.GetLine()\n"
+                    "        if path and os.path.exists(path) and line_num > 0:\n"
+                    "            with open(path, 'r', errors='replace') as f:\n"
+                    "                lines = f.readlines()\n"
+                    "            cur_idx = line_num - 1\n"
+                    "            offsets = [0]\n"
+                    "            for d in range(1, 51):\n"
+                    "                offsets.extend([-d, d])\n"
+                    "            best_expr = None\n"
+                    "            for off in offsets:\n"
+                    "                idx = cur_idx + off\n"
+                    "                if idx < 0 or idx >= len(lines):\n"
+                    "                    continue\n"
+                    "                m = re.search(r'\\bassert\\s*\\(', lines[idx])\n"
+                    "                if not m:\n"
+                    "                    continue\n"
+                    "                tail = lines[idx][m.end():] + ''.join(lines[idx + 1:min(len(lines), idx + 50)])\n"
+                    "                depth = 1\n"
+                    "                in_str = None\n"
+                    "                esc = False\n"
+                    "                end_pos = 0\n"
+                    "                end_line = idx\n"
+                    "                while end_pos < len(tail) and depth > 0:\n"
+                    "                    ch = tail[end_pos]\n"
+                    "                    if ch == '\\n':\n"
+                    "                        end_line += 1\n"
+                    "                    if esc:\n"
+                    "                        esc = False\n"
+                    "                    elif ch == '\\\\':\n"
+                    "                        esc = True\n"
+                    "                    elif in_str:\n"
+                    "                        if ch == in_str:\n"
+                    "                            in_str = None\n"
+                    "                    elif ch in ('\"', \"'\"):\n"
+                    "                        in_str = ch\n"
+                    "                    elif ch == '(':\n"
+                    "                        depth += 1\n"
+                    "                    elif ch == ')':\n"
+                    "                        depth -= 1\n"
+                    "                    end_pos += 1\n"
+                    "                if depth == 0 and (idx <= cur_idx <= end_line or best_expr is None):\n"
+                    "                    best_expr = tail[:end_pos - 1]\n"
+                    "                    if idx <= cur_idx <= end_line:\n"
+                    "                        break\n"
+                    "            if best_expr:\n"
+                    "                expr_no_comments = re.sub(r'//.*', ' ', best_expr)\n"
+                    "                expr_no_comments = re.sub(r'/\\*.*?\\*/', ' ', expr_no_comments, flags=re.DOTALL)\n"
+                    "                expr_clean = re.sub(r'\"(?:\\\\.|[^\"\\\\])*\"|\\'(?:\\\\.|[^\\'\\\\])*\\'', ' \"\" ', expr_no_comments)\n"
+                    "                while True:\n"
+                    "                    new_expr = re.sub(r'(\\b[a-zA-Z_][a-zA-Z0-9_:]*)\\s*<[^<>()\\[\\];]+>', r'\\1', expr_clean)\n"
+                    "                    if new_expr == expr_clean:\n"
+                    "                        break\n"
+                    "                    expr_clean = new_expr\n"
+                    "                cmp_parts = find_top_cmp(expr_clean)\n"
+                    "                if cmp_parts:\n"
+                    "                    lhs_expr, op, rhs_expr = cmp_parts\n"
+                    "                    orig_cmp = find_top_cmp(expr_no_comments)\n"
+                    "                    if orig_cmp:\n"
+                    "                        lhs_expr, op, rhs_expr = orig_cmp\n"
+                    "                    lhs_val = frame.EvaluateExpression(lhs_expr)\n"
+                    "                    rhs_val = frame.EvaluateExpression(rhs_expr)\n"
+                    "                    if lhs_val.IsValid() and lhs_val.GetError().Success() and rhs_val.IsValid() and rhs_val.GetError().Success():\n"
+                    "                        lhs_clean_lbl = re.sub(r'\\s+', ' ', lhs_expr)\n"
+                    "                        rhs_clean_lbl = re.sub(r'\\s+', ' ', rhs_expr)\n"
+                    "                        print(f'\\033[1mComparison {op}:\\033[0m')\n"
+                    "                        print(format_var_tree(lhs_clean_lbl, lhs_val))\n"
+                    "                        print(format_var_tree(rhs_clean_lbl, rhs_val))\n"
+                    "                printed = []\n"
+                    "                keywords = {'true', 'false', 'nullptr', 'NULL', 'sizeof', 'alignof', 'static_cast', 'dynamic_cast', 'const_cast', 'reinterpret_cast', 'and', 'or', 'not', 'const', 'volatile', 'struct', 'class', 'enum', 'unsigned', 'signed', 'int', 'long', 'short', 'char', 'float', 'double', 'bool', 'void', 'size_t'}\n"
+                    "                seen = set()\n"
+                    "                for vm in re.finditer(r'\\b([a-zA-Z_][a-zA-Z0-9_]*(?:\\s*(?:\\.|->)\\s*[a-zA-Z_][a-zA-Z0-9_]*)*)', expr_clean):\n"
+                    "                    raw_path = vm.group(1)\n"
+                    "                    var_path = re.sub(r'\\s+', '', raw_path)\n"
+                    "                    root = var_path.split('.')[0].split('->')[0]\n"
+                    "                    if root in keywords or var_path in seen:\n"
+                    "                        continue\n"
+                    "                    after = expr_clean[vm.end():].lstrip()\n"
+                    "                    if after.startswith('('):\n"
+                    "                        continue\n"
+                    "                    before = expr_clean[:vm.start()].rstrip()\n"
+                    "                    if before.endswith('.') or before.endswith('->') or before.endswith('::'):\n"
+                    "                        continue\n"
+                    "                    if re.search(r'\\(\\s*(?:const\\s+)?$', before) and re.match(r'^(?:\\s*(?:const|\\*|&))*\\s*\\)\\s*[a-zA-Z0-9_(&*+-]', after):\n"
+                    "                        continue\n"
+                    "                    seen.add(var_path)\n"
+                    "                    val = frame.GetValueForVariablePath(var_path)\n"
+                    "                    if val.IsValid() and val.GetError().Success():\n"
+                    "                        printed.append(format_var_tree(var_path, val))\n"
+                    "                if printed:\n"
+                    "                    print('\\033[1mVariables in assert:\\033[0m')\n"
+                    "                    print('\\n'.join(printed))\n") < 0) goto done;
     if (ba_mktemp(cmd_path) < 0) goto done;
     if (ba_write_cmd(cmd_path, py_path, "quit") < 0) {
         goto done;
@@ -286,8 +519,8 @@ static void ba_launch_debugger(void)
 
     if (ba_mktemp(py_path) < 0) return;
     if (ba_write_py(py_path, pid, 
-                        "lldb.debugger.HandleCommand(\"bt\")\n"
-                        "lldb.debugger.HandleCommand(\"fr se -r 0\")\n") < 0) goto done;
+                       "lldb.debugger.HandleCommand(\"bt\")\n"
+                       "lldb.debugger.HandleCommand(\"fr se -r 0\")\n") < 0) goto done;
     if (ba_mktemp(cmd_path) < 0) goto done;
     if (ba_write_cmd(cmd_path, py_path, "") < 0) {
         goto done;
@@ -377,7 +610,7 @@ char ba_win_err[1024] = {0};
 
 bestassert_action_t bestassert_handle(
     const char *file, int line, const char *function,
-    const char *expr, int count, const char *signal_name, int is_fatal)
+    const char *expr, int count, const char *signal_name, int is_fatal, int is_assert)
 {
     int saved_errno = errno;
 #ifdef _WIN32
@@ -448,7 +681,7 @@ bestassert_action_t bestassert_handle(
         printf("%s", ba_details);
         printf(BA_RED "========================================================================================\n" BA_RESET);
     }
-    ba_lldb_print_backtrace();
+    ba_lldb_print_backtrace(is_assert);
     printf(BA_RED "========================================================================================\n" BA_RESET);
     
     int allow_continue      = !is_fatal;
@@ -518,7 +751,7 @@ static LONG WINAPI ba_win_exception_filter(EXCEPTION_POINTERS *ei)
     ba_format_win_exception(ei->ExceptionRecord, name, sizeof(name));
 
     bestassert_handle("<crash>", 0, "<unhandled exception>",
-                      NULL, 1, name, 1);
+                      NULL, 1, name, 1, 0);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 #else
@@ -539,7 +772,7 @@ static void ba_posix_signal(int signum, siginfo_t *info, void *ctx)
     }
     bestassert_action_t act = bestassert_handle(
         "<signal>", signum, "<signal handler>",
-        NULL, 1, name, fatal);
+        NULL, 1, name, fatal, 0);
     if (act == BESTASSERT_ACTION_IGNORE_ALWAYS) {
         struct sigaction ign;
         memset(&ign, 0, sizeof(ign));
