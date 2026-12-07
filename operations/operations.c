@@ -3,6 +3,7 @@
 #include <api.h>
 #include <ds.h>
 #include <mp.h>
+#include <print.h>
 #include <network.h>
 #include <bestassert.h>
 
@@ -136,6 +137,6 @@ void add_operation_type(OperationTypeId id, IOperation *iop) {
     assert(iop->deserialize);
     assert(iop->create);
     assert(iop->destroy);
-    printf("|> Add %lld operation type\n", id);
+    log("|> Add %lld operation type\n", id);
     hmput(ctx.types, id, iop);
 }

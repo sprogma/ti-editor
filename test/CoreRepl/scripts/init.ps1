@@ -24,18 +24,19 @@ function Start-Repl {
     # create config here to load library BEFORE getting it's version
     $cfg = [Config]::new()
 
-    $ModuleVersion = (Get-Module -ListAvailable | ? {$_.Guid -eq "5e62fb67-b98f-4452-aac0-b6ede849c7cb"}).Version
+    $ModuleVersion = (Get-Module | ? {$_.Guid -eq "5e62fb67-b98f-4452-aac0-b6ede849c7cb"}).Version
     if ($ModuleVersion.Count -gt 1) {
         $ModuleVersion = $ModuleVersion[0]
     }
-    $mod = (Get-Process -Id $PID).Modules | ? { $_.ModuleName -match '^(lib)?core\.(dll|so)' }
-    Write-Host "$($mod.Count) modules:"
-    Write-Host "$mod"
+    
+    $mod = (Get-Process -Id $PID).Modules | Where-Object ModuleName -match '^(lib)?core\.(dll|so)(\.|$)' | Select-Object -First 1
     $CoreVersion = if ($IsWindows) {
         $mod.FileVersionInfo.FileVersion
-    } elseif ($mod.FileName -match '\.so\.([\d\.]+)$') {
-        $Matches[1]
+    } elseif ($mod) {
+        $realPath = (Get-Item $mod.FileName).ResolvedTarget ?? $mod.FileName
+        if ($realPath -match '\.so\.([\d\.]+)$') { $Matches[1] }
     }
+    
     $PwshVersion = $PSVersionTable.PSVersion.ToString()
     
     

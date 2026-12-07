@@ -1,6 +1,7 @@
 #include "fibers_impl.h"
 
 #include <mp.h>
+#include <print.h>
 #include <bestassert.h>
 #include <network.h>
 
@@ -148,7 +149,7 @@ static TaskId alloc_task(i64 priority) {
 }
 
 static void free_task(TaskId id) {
-    printf("Task %lld:%lld was deallocated\n", id.node, id.id);
+    log("Task %lld:%lld was deallocated\n", id.node, id.id);
     rwl_write(&ctx.lock);
     i64 cell = CELL(id);
     assert(cell < ctx.tasks_alloc);
@@ -205,7 +206,7 @@ TaskId start_local_task(TaskFunction fn, void *arg, i64 priority, TaskId proxy_i
     rwl_unread(&ctx.lock);
 
     enqueue_task(id);
-    printf("Task %lld:%lld was started\n", id.node, id.id);
+    log("Task %lld:%lld was started\n", id.node, id.id);
 
     return id;
 }
@@ -247,7 +248,7 @@ void init_remote_task(TaskId allocated_proxy_id, NetworkNode node, void *request
     arrput(ctx.remote, allocated_proxy_id);
     rwl_unwrite(&ctx.remote_lock);
 
-    printf("Task %lld:%lld is pending from node %lld\n", allocated_proxy_id.node, allocated_proxy_id.id, node);
+    log("Task %lld:%lld is pending from node %lld\n", allocated_proxy_id.node, allocated_proxy_id.id, node);
 }
 
 void bind_remote_task(TaskId proxy, TaskId remote) {
@@ -346,7 +347,7 @@ static void scheduler_next_fiber(TaskId *out_id, FiberInfo **out_fib) {
     rwl_unwrite(&ctx.lock);
 
     if (IsValidTask(id)) {
-        printf("task %lld:%lld was scheduled\n", id.node, id.id);
+        log("task %lld:%lld was scheduled\n", id.node, id.id);
     }
 
     *out_fib = fib;
@@ -409,7 +410,7 @@ void internal_fiber_on_return_c(void *res) {
     tls_worker.finish_current = true;
     rwl_unread(&ctx.lock);
 
-    printf("Task %lld:%lld was finished [proxy = %lld:%lld]\n", tls_worker.current_id.node, tls_worker.current_id.id, proxy.node, proxy.id);
+    log("Task %lld:%lld was finished [proxy = %lld:%lld]\n", tls_worker.current_id.node, tls_worker.current_id.id, proxy.node, proxy.id);
 
     if (IsValidTask(proxy)) {
         network_on_ready_result_with_proxy(tls_worker.current_id, proxy, task_type);
@@ -549,7 +550,7 @@ void check_and_send_remote_retry(Time timeout) {
         // send without lock
         rwl_unread(&ctx.lock);
 
-        printf("sending retry for task=%lld:%lld...", id.node, id.id);
+        log("sending retry for task=%lld:%lld...", id.node, id.id);
         network_send_run_request(node, req, req_size);
         Time send_time = get_time();
 

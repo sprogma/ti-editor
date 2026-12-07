@@ -4,6 +4,7 @@
 #include <ds.h>
 #include <mp.h>
 #include <api.h>
+#include <print.h>
 #include <random.h>
 #include <bestassert.h>
 #include <scheduler.h>
@@ -107,7 +108,7 @@ void network_send_update_result_request(RequestUpdateTaskResult *req, u64 req_si
 }
 
 void network_on_ready_result_with_proxy(TaskId id, TaskId proxy, StatisticId result_type) {
-    printf("network_on_ready_result_with_proxy: %lld:%lld -> proxy=%lld:%lld\n", id.node, id.id, proxy.node, proxy.id);
+    log("network_on_ready_result_with_proxy: %lld:%lld -> proxy=%lld:%lld\n", id.node, id.id, proxy.node, proxy.id);
 
     i32 is_ready = 0;
     Stat *res = local_task_get_result(id, &is_ready);

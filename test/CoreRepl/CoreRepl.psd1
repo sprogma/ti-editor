@@ -1,7 +1,7 @@
 @{
     RootModule        = 'scripts/Loader.psm1'
     
-    ModuleVersion     = '1.0.0'
+    ModuleVersion     = '1.1.0'
     
     GUID              = '5e62fb67-b98f-4452-aac0-b6ede849c7cb'
     

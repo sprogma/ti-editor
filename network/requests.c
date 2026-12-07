@@ -15,12 +15,14 @@
 #include <stdlib.h>
 
 void net_log(const char *format, ...) {
+#ifndef NO_DEBUG_PRINT
     va_list args;
     va_start(args, format);
     vfprintf(stdout, format, args);
     fprintf(stdout, "\n");
     va_end(args);
     fflush(stdout);
+#endif
 }
 
 void on_incoming_message(Channel *ch, const byte *data, u32 len) {

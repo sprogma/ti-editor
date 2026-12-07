@@ -618,7 +618,6 @@ Stat *get_text_calc(void *void_args, u64 args_size) {
     OperationId op_id = args->op;
     Range rng = args->range;
 
-    printf("GETTING TEXT FOR : OP=%lld RANGE: %lld %lld : %lld %lld\n", op_id, rng.l.anchor, rng.l.offset, rng.r.anchor, rng.r.offset);
     ReferenceSegment *res_arr = NULL;
     get_data_impl(op_id, &rng, &res_arr);
 

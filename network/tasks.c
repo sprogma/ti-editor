@@ -4,6 +4,7 @@
 #include <config_impl.h>
 #include <mp.h>
 #include <ds.h>
+#include <print.h>
 #include <bestassert.h>
 #include <random.h>
 #include <stdio.h>
@@ -127,9 +128,9 @@ static QUIC_STATUS QUIC_API connection_callback(HQUIC connection, void *context,
 
 
         case QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT: {
-            printf("[Net][%s] Transport shutdown: 0x%lx\n",
-                   peer->is_incoming ? "IN" : "OUT",
-                   (unsigned long)event->SHUTDOWN_INITIATED_BY_TRANSPORT.Status);
+            log("[Net][%s] Transport shutdown: 0x%lx\n",
+                peer->is_incoming ? "IN" : "OUT",
+                (unsigned long)event->SHUTDOWN_INITIATED_BY_TRANSPORT.Status);
             break;
         }
         case QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE: {
@@ -143,9 +144,9 @@ static QUIC_STATUS QUIC_API connection_callback(HQUIC connection, void *context,
             break;
         }
         case QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_PEER: {
-            printf("[Net][%s] Peer closed connection (code: %llu)\n",
-                   peer->is_incoming ? "IN" : "OUT",
-                   (unsigned long long)event->SHUTDOWN_INITIATED_BY_PEER.ErrorCode);
+            log("[Net][%s] Peer closed connection (code: %llu)\n",
+                peer->is_incoming ? "IN" : "OUT",
+                (unsigned long long)event->SHUTDOWN_INITIATED_BY_PEER.ErrorCode);
             break;
         }
         default:
@@ -308,14 +309,14 @@ i32 init_network_subsystem(CoreConfig *cfg) {
             printf("[Net] Error ListenerStart: 0x%lx\n", (unsigned long)status);
             goto error;
         }
-        printf("[Net] Listening on UDP port %u\n", listen_port);
+        log("[Net] Listening on UDP port %u\n", listen_port);
     }
 
     ctx.on_message = on_incoming_message;
 
     thread_create(&ctx.stat_thread, share_statistic_worker, NULL);
 
-    printf("[Net] Network subsystem initialized\n");
+    log("[Net] Network subsystem initialized\n");
     return 0;
 error:
     shutdown_network_subsystem();
@@ -349,7 +350,7 @@ void shutdown_network_subsystem(void) {
     hmfree(ctx.peers);
     rwl_unwrite(&ctx.peers_lock);
     rwl_destroy(&ctx.peers_lock);
-    printf("[Net] Network subsystem stopped\n");
+    log("[Net] Network subsystem stopped\n");
 }
 
 Peer *open_connection(const peer_addr_t *addr) {
@@ -465,7 +466,7 @@ static void process_incoming_bytes(Channel *ch, const byte *data, u32 len) {
 
             u64 old_id = ch->peer->id;
             memcpy(&ch->peer->id, payload, sizeof(ch->peer->id));
-            printf("Peer %lld get id -> %lld\n", old_id, ch->peer->id);
+            log("Peer %lld get id -> %lld\n", old_id, ch->peer->id);
             ch->is_handshake_pending = false;
             register_peer(ch->peer);
         } else if (ctx.on_message) {
@@ -661,9 +662,10 @@ void unref_peer(Peer *peer) {
         atomic_thread_fence(memory_order_acquire);
 
         if (peer->addr.type == PEER_ADDR_DIRECT_IP) {
-            printf("Free peer [%s:%d]\n", peer->addr.direct.ip, peer->addr.direct.port);
+            log("Free peer [%s:%d]\n", peer->addr.direct.ip, peer->addr.direct.port);
         } else {
-            printf("Free peer ???NAT???\n");
+            printf("Free peer ???NAT??? not implemented\n");
+            panic();
         }
         Channel *ctrl_stream = atomic_load_explicit(&peer->ctrl_stream, memory_order_acquire);
         if (ctrl_stream) {
@@ -703,7 +705,7 @@ void unref_channel(Channel *ch) {
     if (atomic_fetch_sub_explicit(&ch->refcount, 1, memory_order_release) == 1) {
         atomic_thread_fence(memory_order_acquire);
 
-        // printf("Free channel [peer=%lld]\n", ch->peer->id);
+        // log("Free channel [peer=%lld]\n", ch->peer->id);
         
         // TODO: correctly free channel
         // TODO: before freeing we need to implement ref/unref in all places where channel is used, from begining to it's end...

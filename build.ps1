@@ -1,4 +1,4 @@
-param($Threads = $null, [switch]$Clear)
+param($Threads = $null, [switch]$Clear, [switch]$DebugOutput)
 
 if ($Clear) {
     rm -r "$PSScriptRoot/obj"
@@ -248,6 +248,10 @@ $BASE_FLAGS = @(
     "-fms-extensions"
     "-Wno-microsoft-anon-tag"
 )
+
+if (!$DebugOutput) {
+    $BASE_FLAGS += "-DNO_DEBUG_PRINT"
+}
 
 $NASM_FLAGS = $IsWindows ? @("-f", "win64") : @("-f", "elf64")
 
