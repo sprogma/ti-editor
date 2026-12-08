@@ -42,8 +42,8 @@ function Start-Repl {
     
     $text = "my text"
     $pad  = [math]::Floor(($w + $text.Length) / 2)
-    Write-Host "$CRc$(center '<< ReplCore Editor >>' '=')$CRz"
-    Write-Host "$CRn    ReplCore version:     $ModuleVersion $CRz"
+    Write-Host "$CRc$(center '<< CoreRepl Editor >>' '=')$CRz"
+    Write-Host "$CRn    CoreRepl version:     $ModuleVersion $CRz"
     Write-Host "$CRn    Editor Core version:  $CoreVersion   $CRz"
     Write-Host "$CRn    Pwsh version:         $PwshVersion   $CRz"
     Write-Host "$CRc$(center '' '=')$CRz"
@@ -62,7 +62,7 @@ function Start-Repl {
     
     $initRes = $cfg.InitSystems()
     if ($initRes -ne 0) {
-        Write-Host "${CRr}ReplCore initialization failed:$CRz"
+        Write-Host "${CRr}CoreRepl initialization failed:$CRz"
         Write-Host "${CRr}Init systems call was failed with code $initRes$CRz"
         throw "Init systems failed with code $initRes"
     }
@@ -77,10 +77,10 @@ function Start-Repl {
         $value = $null
         if ($supported.TryGetValue($mod.Id, [ref]$value)) {
             if (!$value.Supports($mod.Version)) {
-                Write-Host "${CRr}Warning:${CRz} ${CRy}Module [$($mod.Id)] has outdated available ReplCore wrappers: available versions from $($value.Min) to $($value.Max), got $($mod.Version)$CRz"
+                Write-Host "${CRr}Warning:${CRz} ${CRy}Module [$($mod.Id)] has outdated available CoreRepl wrappers: available versions from $($value.Min) to $($value.Max), got $($mod.Version)$CRz"
             }
         } else {
-            Write-Host "${CRr}Warning:${CRz} Module [$($mod.Id)] has no available ReplCore wrappers."
+            Write-Host "${CRr}Warning:${CRz} Module [$($mod.Id)] has no available CoreRepl wrappers."
         }
     }
     

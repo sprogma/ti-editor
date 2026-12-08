@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <malloc.h>
 #include <assert.h>
 #include <stdatomic.h>
 
@@ -84,11 +85,11 @@ bestassert_action_t bestassert_handle(
         #define WIN32_LEAN_AND_MEAN
     #endif
     #include <windows.h>
+    #include <winternl.h>
+    #include <malloc.h>
+    #include <stdio.h>
+    #include <stdint.h>
     #include <io.h>
-
-    static SRWLOCK g_ba_lock = SRWLOCK_INIT;
-    #define BA_LOCK()   AcquireSRWLockExclusive(&g_ba_lock)
-    #define BA_UNLOCK() ReleaseSRWLockExclusive(&g_ba_lock)
 #else
     #include <unistd.h>
     #include <sys/types.h>
@@ -97,13 +98,11 @@ bestassert_action_t bestassert_handle(
     #include <signal.h>
     #include <fcntl.h>
     #include <threads.h>
-
-    static mtx_t g_ba_lock;
-    static once_flag g_ba_lock_once = ONCE_FLAG_INIT;
-    static void ba_lock_init_fn(void) { mtx_init(&g_ba_lock, mtx_plain); }
-    #define BA_LOCK()   do { call_once(&g_ba_lock_once, ba_lock_init_fn); mtx_lock(&g_ba_lock); } while (0)
-    #define BA_UNLOCK() mtx_unlock(&g_ba_lock)
 #endif
+
+__attribute__((noinline)) 
+void ba_lock_ui(void);
+void ba_unlock_ui(void);
 
 #define BA_TEMP_BUF 1024
 
@@ -143,7 +142,8 @@ static int ba_mktemp(char *buf)
     return 0;
 #endif
 }
-static int ba_write_py(const char *path, unsigned long pid, const char *add_code)
+
+static int ba_write_py(const char *path, unsigned long pid, const char *add_code, int is_assert)
 {
     FILE *f = fopen(path, "w");
     if (!f) return -1;
@@ -175,30 +175,41 @@ static int ba_write_py(const char *path, unsigned long pid, const char *add_code
         "target = lldb.debugger.CreateTarget('')\n"
         "target.AttachToProcessWithID(lldb.SBListener(), %lu, lldb.SBError())\n"
         "process = target.GetProcess()\n"
+        "is_assert = %d\n"
         "foundSymbols = False\n"
         "for ti in range(process.GetNumThreads()):\n"
-        "    if foundSymbols:\n"
-        "        break\n"
         "    t = process.GetThreadAtIndex(ti)\n"
-        "    for i in range(t.GetNumFrames()):\n"
-        "        name = t.GetFrameAtIndex(i).GetFunctionName() or ''\n"
-        "        if 'bestassert_handle' in name:\n"
-        "            process.SetSelectedThread(t)\n"
-        "            if i + 1 < t.GetNumFrames():\n"
-        "                t.SetSelectedFrame(i + 1)\n"
-        "            foundSymbols = True\n"
-        "            break\n"
+        "    num_frames = t.GetNumFrames()\n"
+        "    names = [t.GetFrameAtIndex(i).GetFunctionName() or '' for i in range(num_frames)]\n"
+        "    if any('ba_lock_ui' in fn for fn in names):\n"
+        "        continue\n"
+        "    target_idx = None\n"
+        "    if not is_assert:\n"
+        "        for i, name in enumerate(names):\n"
+        "            if 'KiUserExceptionDispatcher' in name or 'ba_posix_signal' in name:\n"
+        "                idx = i + 1\n"
+        "                skip_tokens = ('__restore_rt', '_sigtramp', '__kernel_rt_sigreturn', 'gsignal', 'raise', 'abort')\n"
+        "                while idx < num_frames and any(tok in names[idx] for tok in skip_tokens):\n"
+        "                    idx += 1\n"
+        "                target_idx = idx if idx < num_frames else (num_frames - 1 if num_frames > 0 else 0)\n"
+        "                break\n"
+        "    if target_idx is None:\n"
+        "        for i, name in enumerate(names):\n"
+        "            if 'bestassert_handle' in name:\n"
+        "                target_idx = i + 1 if i + 1 < num_frames else i\n"
+        "                break\n"
+        "    if target_idx is not None:\n"
+        "        process.SetSelectedThread(t)\n"
+        "        t.SetSelectedFrame(target_idx)\n"
+        "        foundSymbols = True\n"
+        "        break\n"
         "if not foundSymbols:\n"
         "    print('\\033[33mWARING: Cannot find symbols in any thread backtrace. The program is probably compiled without debug info. Auto detecting frame was disabled\\033[0m')\n"
-
-
         "%s\n",
-        pid, add_code);
+        pid, is_assert ? 1 : 0, add_code);
     fclose(f);
     return 0;
 }
-
-
 
 static int ba_write_cmd(const char *path, const char *py_path, const char *extra)
 {
@@ -235,18 +246,70 @@ static void ba_lldb_print_backtrace(int is_assert)
 #endif
 
     if (ba_mktemp(py_path) < 0) return;
-
-#define COMMON_STACK_TRACE \
-                    "t = lldb.debugger.GetSelectedTarget().GetProcess().GetSelectedThread()\n" \
-                    "print(f\"\\n* thread #{t.GetIndexID()}, name = '{t.GetName() or 'unnamed'}'\")\n" \
-                    "frames = list(process.GetSelectedThread()); idx = next((i for i, f in enumerate(frames) if 'bestassert_handle' in (f.GetFunctionName() or '')), -1); print('\\n'.join(f'    {str(f)}' for f in frames[idx+1:]), flush=True)\n" \
-                    "lldb.debugger.HandleCommand(\"fr se -r 0\")\n" \
-                    "lldb.SBDebugger.SetInternalVariable(\"auto-confirm\", \"true\", lldb.debugger.GetInstanceName())\n"
-    if (!is_assert && ba_write_py(py_path, pid, COMMON_STACK_TRACE) < 0) goto done;
+#define BA_COMMON_STACK_TRACE \
+                    "def ba_smart_bt():\n" \
+                    "    process = lldb.debugger.GetSelectedTarget().GetProcess()\n" \
+                    "    t = process.GetSelectedThread()\n" \
+                    "    num_frames = t.GetNumFrames()\n" \
+                    "    names = [t.GetFrameAtIndex(i).GetFunctionName() or '' for i in range(num_frames)]\n" \
+                    "    if any('ba_lock_ui' in fn for fn in names):\n" \
+                    "        for ti in range(process.GetNumThreads()):\n" \
+                    "            cand = process.GetThreadAtIndex(ti)\n" \
+                    "            c_names = [cand.GetFrameAtIndex(i).GetFunctionName() or '' for i in range(cand.GetNumFrames())]\n" \
+                    "            if not any('ba_lock_ui' in fn for fn in c_names) and any('bestassert_handle' in fn for fn in c_names):\n" \
+                    "                t = cand\n" \
+                    "                num_frames = len(c_names)\n" \
+                    "                names = c_names\n" \
+                    "                process.SetSelectedThread(t)\n" \
+                    "                break\n" \
+                    "    start_idx = 0\n" \
+                    "    found = False\n" \
+                    "    if not is_assert:\n" \
+                    "        for i, name in enumerate(names):\n" \
+                    "            if 'KiUserExceptionDispatcher' in name or 'ba_posix_signal' in name:\n" \
+                    "                idx = i + 1\n" \
+                    "                skip_tokens = ('__restore_rt', '_sigtramp', '__kernel_rt_sigreturn', 'gsignal', 'raise', 'abort')\n" \
+                    "                while idx < num_frames and any(tok in names[idx] for tok in skip_tokens):\n" \
+                    "                    idx += 1\n" \
+                    "                start_idx = idx\n" \
+                    "                found = True\n" \
+                    "                break\n" \
+                    "    if not found:\n" \
+                    "        for i, name in enumerate(names):\n" \
+                    "            if 'bestassert_handle' in name:\n" \
+                    "                start_idx = i + 1\n" \
+                    "                break\n" \
+                    "    if start_idx >= num_frames:\n" \
+                    "        start_idx = num_frames - 1 if num_frames > 0 else 0\n" \
+                    "    visible = num_frames - start_idx\n" \
+                    "    top_count = 20\n" \
+                    "    bottom_count = 20\n" \
+                    "    if visible <= top_count + bottom_count:\n" \
+                    "        lldb.debugger.HandleCommand(f\"thread backtrace -s {start_idx}\")\n" \
+                    "        return\n" \
+                    "    ci = lldb.debugger.GetCommandInterpreter()\n" \
+                    "    res1 = lldb.SBCommandReturnObject()\n" \
+                    "    res2 = lldb.SBCommandReturnObject()\n" \
+                    "    ci.HandleCommand(f\"thread backtrace -s {start_idx} -c {top_count}\", res1)\n" \
+                    "    start_bottom = num_frames - bottom_count\n" \
+                    "    ci.HandleCommand(f\"thread backtrace -s {start_bottom} -c {bottom_count}\", res2)\n" \
+                    "    print(res1.GetOutput().rstrip(\"\\n\"))\n" \
+                    "    skipped = visible - (top_count + bottom_count)\n" \
+                    "    print(f\"    <... skipped {skipped} frames ...>\")\n" \
+                    "    out2_lines = res2.GetOutput().splitlines()\n" \
+                    "    if out2_lines and \"thread #\" in out2_lines[0]:\n" \
+                    "        out2_lines = out2_lines[1:]\n" \
+                    "    print(\"\\n\".join(out2_lines), flush=True)\n" \
+                    "ba_smart_bt()\n" \
+                    "lldb.debugger.HandleCommand(\"fr se -r 0\")\n"
+    if (!is_assert && 
+        ba_write_py(py_path, pid, 
+                    BA_COMMON_STACK_TRACE
+                    "lldb.SBDebugger.SetInternalVariable(\"auto-confirm\", \"true\", lldb.debugger.GetInstanceName())\n", is_assert) < 0) goto done;
     if (is_assert && 
         ba_write_py(py_path, pid,
-                    COMMON_STACK_TRACE
-#undef COMMON_STACK_TRACE
+                    BA_COMMON_STACK_TRACE
+                    "lldb.SBDebugger.SetInternalVariable(\"auto-confirm\", \"true\", lldb.debugger.GetInstanceName())\n"
                     "if foundSymbols:\n"
                     "    import re, os\n"
                     "    def fmt_val(v, depth=0):\n"
@@ -448,7 +511,7 @@ static void ba_lldb_print_backtrace(int is_assert)
                     "                        printed.append(format_var_tree(var_path, val))\n"
                     "                if printed:\n"
                     "                    print('\\033[1mVariables in assert:\\033[0m')\n"
-                    "                    print('\\n'.join(printed))\n") < 0) goto done;
+                    "                    print('\\n'.join(printed))\n", is_assert) < 0) goto done;
     if (ba_mktemp(cmd_path) < 0) goto done;
     if (ba_write_cmd(cmd_path, py_path, "quit") < 0) {
         goto done;
@@ -503,7 +566,7 @@ done:
     ba_unlink(cmd_path);
 }
 
-static void ba_launch_debugger(void)
+static void ba_launch_debugger(int is_assert)
 {
     fflush(stdout);
     fflush(stderr);
@@ -517,10 +580,8 @@ static void ba_launch_debugger(void)
     unsigned long pid = getpid();
     #endif
 
-    if (ba_mktemp(py_path) < 0) return;
-    if (ba_write_py(py_path, pid, 
-                       "lldb.debugger.HandleCommand(\"bt\")\n"
-                       "lldb.debugger.HandleCommand(\"fr se -r 0\")\n") < 0) goto done;
+    if (ba_mktemp(py_path) < 0) return;    
+    if (ba_write_py(py_path, pid, BA_COMMON_STACK_TRACE, is_assert) < 0) goto done;
     if (ba_mktemp(cmd_path) < 0) goto done;
     if (ba_write_cmd(cmd_path, py_path, "") < 0) {
         goto done;
@@ -617,7 +678,7 @@ bestassert_action_t bestassert_handle(
     DWORD win_last_err = GetLastError();
 #endif
     
-    BA_LOCK();
+    ba_lock_ui();
 
 #ifdef _WIN32
     static int color_init_done = 0;
@@ -692,7 +753,7 @@ bestassert_action_t bestassert_handle(
     while (true) {
         act = ba_show_menu(allow_continue, allow_ignore_always);
         if (act == BESTASSERT_ACTION_DEBUGGER) {
-            ba_launch_debugger();
+            ba_launch_debugger(is_assert);
             // reset text to not show it again
             printf(BA_RED "========================================================================================\n" BA_RESET);
         } else {
@@ -704,21 +765,134 @@ bestassert_action_t bestassert_handle(
         puts("Terminating...");
     }
 
-    BA_UNLOCK();
+    ba_unlock_ui();
     return act;
 }
 
 #ifndef BESTASSERT_NO_SIGNAL_HANDLERS
 
 #ifdef _WIN32
+
+#define BA_EMERGENCY_STACK_SIZE (256 * 1024)
+#define BA_BOOT_STACK_SIZE      (16 * 1024)
+
+typedef struct {
+    volatile LONG  active_handlers;
+    volatile DWORD owner_tid;
+} ba_shared_state_t;
+
+static void               *ba_veh_handle        = NULL;
+static volatile LONG       ba_ignore_exceptions = 0;
+static HANDLE              ba_shmem_handle        = NULL;
+static ba_shared_state_t  *ba_shmem_view          = NULL;
+static HANDLE              ba_ui_mutex          = NULL;
+
+static uint8_t            *ba_boot_stack_base   = NULL;
+static uint8_t            *ba_boot_stack_top    = NULL;
+volatile LONG              ba_boot_in_use       = 0;
+
+__attribute__((used))
+static uint8_t *ba_alloc_extra_stack(void)
+{
+    return (uint8_t *)VirtualAlloc(
+        NULL, BA_EMERGENCY_STACK_SIZE,
+        MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+}
+
+__attribute__((used))
+static void ba_free_extra_stack(uint8_t *base)
+{
+    if (base) {
+        VirtualFree(base, 0, MEM_RELEASE);
+    }
+}
+
+__attribute__((noinline))
+static void ba_lock_ui(void)
+{
+    if (!ba_ui_mutex) {
+        char mtx_name[64];
+        snprintf(mtx_name, sizeof(mtx_name), "Local\\bestassert_ui_%lu", (unsigned long)GetCurrentProcessId());
+        HANDLE h = CreateMutexA(NULL, FALSE, mtx_name);
+        if (h) {
+            if (InterlockedCompareExchangePointer((PVOID *)&ba_ui_mutex, h, NULL) != NULL) {
+                CloseHandle(h);
+            }
+        }
+    }
+    if (ba_ui_mutex) {
+        WaitForSingleObject(ba_ui_mutex, INFINITE);
+    }
+}
+
+static void ba_unlock_ui(void)
+{
+    if (ba_ui_mutex) {
+        ReleaseMutex(ba_ui_mutex);
+    }
+}
+
+static int ba_is_stack_overflow_av(EXCEPTION_RECORD *er)
+{
+    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2) {
+        return 0;
+    }
+    uintptr_t fault_addr = (uintptr_t)er->ExceptionInformation[1];
+    if (fault_addr == 0) {
+        return 0;
+    }
+    uintptr_t dealloc = *(uintptr_t *)((uint8_t *)NtCurrentTeb() + 0x1478);
+    if (dealloc != 0 && fault_addr >= (dealloc - 0x10000) && fault_addr < (dealloc + 0x4000)) {
+        return 1;
+    }
+    return 0;
+}
+
+static int ba_is_fatal_win_exception(DWORD code)
+{
+    switch (code) {
+        case EXCEPTION_ACCESS_VIOLATION:
+        case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
+        case EXCEPTION_BREAKPOINT:
+        case EXCEPTION_DATATYPE_MISALIGNMENT:
+        case EXCEPTION_FLT_DIVIDE_BY_ZERO:
+        case EXCEPTION_FLT_OVERFLOW:
+        case EXCEPTION_FLT_UNDERFLOW:
+        case EXCEPTION_ILLEGAL_INSTRUCTION:
+        case EXCEPTION_IN_PAGE_ERROR:
+        case EXCEPTION_INT_DIVIDE_BY_ZERO:
+        case EXCEPTION_INT_OVERFLOW:
+        case EXCEPTION_PRIV_INSTRUCTION:
+        case EXCEPTION_STACK_OVERFLOW:
+        case 0xC0000374:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static void ba_copy_str(char *buf, size_t size, const char *src)
+{
+    if (size == 0) return;
+    size_t len = strlen(src);
+    if (len >= size) len = size - 1;
+    memcpy(buf, src, len);
+    buf[len] = '\0';
+}
+
 static void ba_format_win_exception(EXCEPTION_RECORD *er, char *buf, size_t size)
 {
     DWORD code = er->ExceptionCode;
+    if (code == EXCEPTION_STACK_OVERFLOW || ba_is_stack_overflow_av(er)) {
+        ba_copy_str(buf, size, "Stack overflow");
+        return;
+    }
+
     switch (code) {
         case EXCEPTION_ACCESS_VIOLATION: {
             const char *op = "access";
             if (er->NumberParameters >= 2) {
-                if (er->ExceptionInformation[0] == 0) op = "read";
+                if (er->ExceptionInformation[0] == 0)      op = "read";
                 else if (er->ExceptionInformation[0] == 1) op = "write";
                 else if (er->ExceptionInformation[0] == 8) op = "execute";
                 snprintf(buf, size, "Access violation (%s at 0x%p)", op, (void *)er->ExceptionInformation[1]);
@@ -727,34 +901,342 @@ static void ba_format_win_exception(EXCEPTION_RECORD *er, char *buf, size_t size
             snprintf(buf, size, "Access violation (0x%08lX)", (unsigned long)code);
             return;
         }
-        case EXCEPTION_ARRAY_BOUNDS_EXCEEDED: snprintf(buf, size, "Array bounds exceeded"); return;
-        case EXCEPTION_BREAKPOINT:            snprintf(buf, size, "Breakpoint"); return;
-        case EXCEPTION_DATATYPE_MISALIGNMENT: snprintf(buf, size, "Datatype misalignment"); return;
-        case EXCEPTION_FLT_DIVIDE_BY_ZERO:    snprintf(buf, size, "Float divide by zero"); return;
-        case EXCEPTION_FLT_OVERFLOW:          snprintf(buf, size, "Float overflow"); return;
-        case EXCEPTION_FLT_UNDERFLOW:         snprintf(buf, size, "Float underflow"); return;
-        case EXCEPTION_ILLEGAL_INSTRUCTION:   snprintf(buf, size, "Illegal instruction"); return;
-        case EXCEPTION_IN_PAGE_ERROR:         snprintf(buf, size, "In-page I/O error"); return;
-        case EXCEPTION_INT_DIVIDE_BY_ZERO:    snprintf(buf, size, "Integer divide by zero"); return;
-        case EXCEPTION_INT_OVERFLOW:          snprintf(buf, size, "Integer overflow"); return;
-        case EXCEPTION_PRIV_INSTRUCTION:      snprintf(buf, size, "Privileged instruction"); return;
-        case EXCEPTION_STACK_OVERFLOW:        snprintf(buf, size, "Stack overflow"); return;
-        case 0xC0000374:                      snprintf(buf, size, "Heap corruption"); return;
+        case EXCEPTION_ARRAY_BOUNDS_EXCEEDED: ba_copy_str(buf, size, "Array bounds exceeded"); return;
+        case EXCEPTION_BREAKPOINT:            ba_copy_str(buf, size, "Breakpoint"); return;
+        case EXCEPTION_DATATYPE_MISALIGNMENT: ba_copy_str(buf, size, "Datatype misalignment"); return;
+        case EXCEPTION_FLT_DIVIDE_BY_ZERO:    ba_copy_str(buf, size, "Float divide by zero"); return;
+        case EXCEPTION_FLT_OVERFLOW:          ba_copy_str(buf, size, "Float overflow"); return;
+        case EXCEPTION_FLT_UNDERFLOW:         ba_copy_str(buf, size, "Float underflow"); return;
+        case EXCEPTION_ILLEGAL_INSTRUCTION:   ba_copy_str(buf, size, "Illegal instruction"); return;
+        case EXCEPTION_IN_PAGE_ERROR:         ba_copy_str(buf, size, "In-page I/O error"); return;
+        case EXCEPTION_INT_DIVIDE_BY_ZERO:    ba_copy_str(buf, size, "Integer divide by zero"); return;
+        case EXCEPTION_INT_OVERFLOW:          ba_copy_str(buf, size, "Integer overflow"); return;
+        case EXCEPTION_PRIV_INSTRUCTION:      ba_copy_str(buf, size, "Privileged instruction"); return;
+        case 0xC0000374:                      ba_copy_str(buf, size, "Heap corruption"); return;
         default:
             snprintf(buf, size, "WinExc 0x%08lX", (unsigned long)code);
             return;
     }
 }
-static LONG WINAPI ba_win_exception_filter(EXCEPTION_POINTERS *ei)
+
+__attribute__((used, force_align_arg_pointer))
+static LONG WINAPI ba_win_veh_c_handler(EXCEPTION_POINTERS *ei)
 {
+    DWORD code = ei->ExceptionRecord->ExceptionCode;
+
+    if (ba_ignore_exceptions || !ba_is_fatal_win_exception(code)) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    DWORD tid = GetCurrentThreadId();
+    if (ba_shmem_view && (DWORD)InterlockedCompareExchange((volatile LONG *)&ba_shmem_view->owner_tid, (LONG)tid, 0) != 0) {
+        if (ba_shmem_view->owner_tid == tid) {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+    }
+
+    if (ba_shmem_view) {
+        InterlockedExchange((volatile LONG *)&ba_shmem_view->owner_tid, (LONG)tid);
+    }
+
     char name[128];
     ba_format_win_exception(ei->ExceptionRecord, name, sizeof(name));
 
-    bestassert_handle("<crash>", 0, "<unhandled exception>",
-                      NULL, 1, name, 1, 0);
-    return EXCEPTION_CONTINUE_SEARCH;
+    bestassert_action_t act = bestassert_handle(
+        "<crash>", 0, "<unhandled exception>",
+        NULL, 1, name, 1, 0);
+
+    if (ba_shmem_view) {
+        InterlockedExchange((volatile LONG *)&ba_shmem_view->owner_tid, 0);
+    }
+
+    switch (act) {
+        case BESTASSERT_ACTION_CONTINUE:
+            return EXCEPTION_CONTINUE_EXECUTION;
+
+        case BESTASSERT_ACTION_DEBUGGER:
+            if (IsDebuggerPresent()) {
+                __debugbreak();
+            }
+            return EXCEPTION_CONTINUE_EXECUTION;
+
+        case BESTASSERT_ACTION_IGNORE_ALWAYS:
+            InterlockedExchange(&ba_ignore_exceptions, 1);
+            if (ba_veh_handle) {
+                RemoveVectoredExceptionHandler(ba_veh_handle);
+                ba_veh_handle = NULL;
+            }
+            return EXCEPTION_CONTINUE_SEARCH;
+
+        case BESTASSERT_ACTION_TERMINATE:
+        default:
+            TerminateProcess(GetCurrentProcess(), 3);
+            return EXCEPTION_CONTINUE_SEARCH;
+    }
 }
-#else
+
+
+__attribute__((used))
+static void ba_win_post_handler(DWORD code, LONG veh_res)
+{
+    if ((code == EXCEPTION_STACK_OVERFLOW || code == EXCEPTION_ACCESS_VIOLATION) &&
+        veh_res == EXCEPTION_CONTINUE_EXECUTION)
+    {
+        _resetstkoflw();
+    }
+}
+
+__attribute__((naked))
+static LONG WINAPI ba_win_veh_trampoline(EXCEPTION_POINTERS *ei)
+{
+    __asm__ __volatile__ (
+        ".intel_syntax noprefix\n\t"
+        "mov rax, [rcx]\n\t"
+        "mov edx, [rax]\n\t"
+
+        "cmp edx, 0xC00000FD\n\t"
+        "je 2f\n\t"
+
+        "cmp edx, 0xC0000005\n\t"
+        "jne 1f\n\t"
+
+        "mov r8, gs:[0x1478]\n\t"
+        "test r8, r8\n\t"
+        "jz 1f\n\t"
+        "lea r9, [r8 + 0x4000]\n\t"
+        "cmp rsp, r9\n\t"
+        "jb 2f\n\t"
+
+        "cmp dword ptr [rax + 0x18], 2\n\t"
+        "jb 1f\n\t"
+        "mov r10, [rax + 0x20]\n\t"
+        "test r10, r10\n\t"
+        "jz 1f\n\t"
+        "cmp r10, r9\n\t"
+        "jae 1f\n\t"
+        "sub r8, 0x10000\n\t"
+        "cmp r10, r8\n\t"
+        "jae 2f\n\t"
+
+        "1:\n\t"
+        "jmp ba_win_veh_c_handler\n\t"
+
+        "2:\n\t"
+        "mov rax, [rip + ba_boot_stack_top]\n\t"
+        "test rax, rax\n\t"
+        "jz 1b\n\t"
+
+        "push rbx\n\t"
+        "push rsi\n\t"
+        "push rdi\n\t"
+        "push r12\n\t"
+        "push r13\n\t"
+        "push r14\n\t"
+        "push r15\n\t"
+
+        "mov rbx, rsp\n\t"
+        "mov rsi, gs:[0x08]\n\t"
+        "mov rdi, gs:[0x10]\n\t"
+        "mov r13, gs:[0x1478]\n\t"
+        "mov r12d, edx\n\t"
+        "mov r14, rcx\n\t"
+
+        "31:\n\t"
+        "xor eax, eax\n\t"
+        "mov edx, 1\n\t"
+        "lock cmpxchg [rip + ba_boot_in_use], edx\n\t"
+        "jz 32f\n\t"
+        "pause\n\t"
+        "jmp 31b\n\t"
+
+        "32:\n\t"
+        "mov r8, [rip + ba_boot_stack_base]\n\t"
+        "mov rax, [rip + ba_boot_stack_top]\n\t"
+        "mov gs:[0x08], rax\n\t"
+        "mov gs:[0x10], r8\n\t"
+        "mov gs:[0x1478], r8\n\t"
+        "mov rsp, rax\n\t"
+        "and rsp, -16\n\t"
+        "sub rsp, 0x28\n\t"
+        "call ba_alloc_extra_stack\n\t"
+        "mov rsp, rbx\n\t"
+        "mov gs:[0x08], rsi\n\t"
+        "mov gs:[0x10], rdi\n\t"
+        "mov gs:[0x1478], r13\n\t"
+        "mov dword ptr [rip + ba_boot_in_use], 0\n\t"
+
+        "test rax, rax\n\t"
+        "jz 6f\n\t"
+        "mov r15, rax\n\t"
+        "lea rax, [r15 + 0x40000]\n\t"
+
+        "mov gs:[0x08], rax\n\t"
+        "mov gs:[0x10], r15\n\t"
+        "mov gs:[0x1478], r15\n\t"
+
+        "mov rsp, rax\n\t"
+        "and rsp, -16\n\t"
+        "sub rsp, 0x28\n\t"
+        "mov rcx, r14\n\t"
+        "xor eax, eax\n\t"
+        "call ba_win_veh_c_handler\n\t"
+
+        "mov rsp, rbx\n\t"
+        "mov gs:[0x08], rsi\n\t"
+        "mov gs:[0x10], rdi\n\t"
+        "mov gs:[0x1478], r13\n\t"
+        "mov r14, rax\n\t"
+
+        "5:\n\t"
+        "xor eax, eax\n\t"
+        "mov edx, 1\n\t"
+        "lock cmpxchg [rip + ba_boot_in_use], edx\n\t"
+        "jz 51f\n\t"
+        "pause\n\t"
+        "jmp 5b\n\t"
+
+        "51:\n\t"
+        "mov r8, [rip + ba_boot_stack_base]\n\t"
+        "mov rax, [rip + ba_boot_stack_top]\n\t"
+        "mov gs:[0x08], rax\n\t"
+        "mov gs:[0x10], r8\n\t"
+        "mov gs:[0x1478], r8\n\t"
+        "mov rsp, rax\n\t"
+        "and rsp, -16\n\t"
+        "sub rsp, 0x28\n\t"
+        "mov rcx, r15\n\t"
+        "call ba_free_extra_stack\n\t"
+        "mov rsp, rbx\n\t"
+        "mov gs:[0x08], rsi\n\t"
+        "mov gs:[0x10], rdi\n\t"
+        "mov gs:[0x1478], r13\n\t"
+        "mov dword ptr [rip + ba_boot_in_use], 0\n\t"
+
+        "mov ecx, r12d\n\t"
+        "mov edx, r14d\n\t"
+        "sub rsp, 0x28\n\t"
+        "call ba_win_post_handler\n\t"
+        "add rsp, 0x28\n\t"
+        "mov rax, r14\n\t"
+
+        "pop r15\n\t"
+        "pop r14\n\t"
+        "pop r13\n\t"
+        "pop r12\n\t"
+        "pop rdi\n\t"
+        "pop rsi\n\t"
+        "pop rbx\n\t"
+        "ret\n\t"
+
+        "6:\n\t"
+        "mov rcx, r14\n\t"
+        "pop r15\n\t"
+        "pop r14\n\t"
+        "pop r13\n\t"
+        "pop r12\n\t"
+        "pop rdi\n\t"
+        "pop rsi\n\t"
+        "pop rbx\n\t"
+        "jmp 1b\n\t"
+        ".att_syntax prefix\n\t"
+    );
+}
+
+__attribute__((constructor)) static void ba_signal_init_ctor(void)
+{
+    if (ba_veh_handle) {
+        return;
+    }
+
+    DWORD pid = GetCurrentProcessId();
+
+    char shm_name[64];
+    snprintf(shm_name, sizeof(shm_name), "Local\\bestassert_shm_%lu", (unsigned long)pid);
+
+    HANDLE hMap = CreateFileMappingA(
+        INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
+        0, sizeof(ba_shared_state_t), shm_name);
+
+    if (hMap) {
+        ba_shared_state_t *view = (ba_shared_state_t *)MapViewOfFile(
+            hMap, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ba_shared_state_t));
+        if (view) {
+            ba_shmem_handle = hMap;
+            ba_shmem_view     = view;
+            InterlockedIncrement(&ba_shmem_view->active_handlers);
+        } else {
+            CloseHandle(hMap);
+        }
+    }
+
+    if (!ba_boot_stack_base) {
+        uint8_t *mem = (uint8_t *)VirtualAlloc(
+            NULL, BA_BOOT_STACK_SIZE,
+            MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (mem) {
+            ba_boot_stack_base = mem;
+            ba_boot_stack_top  = (uint8_t *)(((uintptr_t)mem + BA_BOOT_STACK_SIZE) & ~(uintptr_t)0xF);
+        }
+    }
+
+    ba_veh_handle = AddVectoredExceptionHandler(1, ba_win_veh_trampoline);
+}
+
+__attribute__((destructor)) static void ba_signal_fini_dtor(void)
+{
+    if (ba_veh_handle) {
+        RemoveVectoredExceptionHandler(ba_veh_handle);
+        ba_veh_handle = NULL;
+    }
+    if (ba_boot_stack_base) {
+        VirtualFree(ba_boot_stack_base, 0, MEM_RELEASE);
+        ba_boot_stack_base = NULL;
+        ba_boot_stack_top  = NULL;
+    }
+    if (ba_ui_mutex) {
+        CloseHandle(ba_ui_mutex);
+        ba_ui_mutex = NULL;
+    }
+    if (ba_shmem_view) {
+        InterlockedDecrement(&ba_shmem_view->active_handlers);
+        UnmapViewOfFile(ba_shmem_view);
+        ba_shmem_view = NULL;
+    }
+    if (ba_shmem_handle) {
+        CloseHandle(ba_shmem_handle);
+        ba_shmem_handle = NULL;
+    }
+}
+
+
+
+
+
+#endif
+
+
+
+
+
+
+#ifndef _WIN32
+
+static mtx_t ba_lock;
+static once_flag ba_lock_once = ONCE_FLAG_INIT;
+
+static void ba_lock_init_fn(void) { 
+    mtx_init(&ba_lock, mtx_plain); 
+}
+
+__attribute__((noinline)) 
+void ba_lock_ui(void) {
+    call_once(&ba_lock_once, ba_lock_init_fn); 
+    mtx_lock(&ba_lock);
+}
+void ba_unlock_ui(void) {
+    mtx_unlock(&ba_lock);
+}
+
 static void ba_posix_signal(int signum, siginfo_t *info, void *ctx)
 {
     (void)info; (void)ctx;
@@ -782,13 +1264,9 @@ static void ba_posix_signal(int signum, siginfo_t *info, void *ctx)
     }
     if (act == BESTASSERT_ACTION_TERMINATE) _exit(3);
 }
-#endif
 
 __attribute__((constructor)) static void ba_signal_init_ctor(void)
 {
-#ifdef _WIN32
-    SetUnhandledExceptionFilter(ba_win_exception_filter);
-#else
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = ba_posix_signal;
@@ -802,8 +1280,9 @@ __attribute__((constructor)) static void ba_signal_init_ctor(void)
     sigaction(SIGINT,  &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGHUP,  &sa, NULL);
-#endif
 }
+
+#endif
 
 #endif // BESTASSERT_NO_SIGNAL_HANDLERS
 
@@ -815,8 +1294,6 @@ __attribute__((constructor)) static void ba_signal_init_ctor(void)
 #undef BA_CYAN
 #undef BA_BOLD
 #undef BA_RESET
-#undef BA_LOCK
-#undef BA_UNLOCK
 
 #endif // BESTASSERT_IMPLEMENTATION
 #endif // BESTASSERT_H

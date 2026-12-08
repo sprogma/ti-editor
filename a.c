@@ -37,7 +37,7 @@ void unref_stat(StatisticId stat_id, Stat *res) {
     ist->unref(&res, 1);
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) {    
     // init subsystems
     CoreConfig *cfg = config_start();
     config_add_str(cfg, "module.path", "./test/native/native.dll");

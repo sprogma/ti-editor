@@ -3,6 +3,7 @@
 #include <api.h>
 #include <ds.h>
 #include <mp.h>
+#include <print.h>
 #include <bestassert.h>
 
 STRUCT (TypeRegistryEntry) {
@@ -27,6 +28,6 @@ void add_statistic_type(StatisticId id, IStatistic *ist) {
     assert(ist->unref);
     assert(ist->serialize);
     assert(ist->deserialize);
-    printf("|> Add %lld stat type\n", id);
+    log("|> Add %lld stat type\n", id);
     hmput(ctx.types, id, ist);
 }
