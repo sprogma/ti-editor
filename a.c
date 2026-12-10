@@ -1,6 +1,6 @@
 #include <stdio.h>
 #define STB_DS_IMPLEMENTATION
-#include "external/stb_ds.h"
+#include "deps/stb_ds.h"
 #include <time.h>
 #include <threads.h>
 #include <ctype.h>
@@ -37,7 +37,7 @@ void unref_stat(StatisticId stat_id, Stat *res) {
     ist->unref(&res, 1);
 }
 
-int main(int argc, char **argv) {    
+int main(int argc, char **argv) {
     // init subsystems
     CoreConfig *cfg = config_start();
     config_add_str(cfg, "module.path", "./test/native/native.dll");
@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
         .base = 1,
         .request = 2,
     };
-    
+
     GetTextArgs get2 = {
         .op = opid,
         .range = {{1, 1}, {1, 4}},

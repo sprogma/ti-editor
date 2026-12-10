@@ -236,8 +236,8 @@ $BASE_FLAGS = @(
     "-I./modules"
     "-I./network"
     "-I./operations"
-    "-I./external"
-    "-I./external/msquic/include"
+    "-I./deps"
+    "-I./deps/msquic/include"
     "-D_CRT_SECURE_NO_WARNINGS"
     "-D_CRT_NONSTDC_NO_DEPRECATE"
     "-DQUIC_API_ENABLE_PREVIEW_FEATURES=1"
@@ -260,14 +260,14 @@ $AppOut     = $IsWindows ? "a.exe"    : "a"
 
 $CORE_CFLAGS = $BASE_FLAGS + @("-DCORE_BUILD") + ($IsWindows ? @() : @("-fPIC", "-fvisibility=hidden"))
 $CORE_LFLAGS = @("-g", "-shared") + ($IsWindows ? @("-Wl,/IMPLIB:$PSScriptRoot/build/core.lib") : @())
-$CORE_LIBS   = @("-lmsquic", "-Lexternal/msquic/bin/x64", "-Lexternal/msquic/lib/x64")
+$CORE_LIBS   = @("-lmsquic", "-Ldeps/msquic/bin/x64", "-Ldeps/msquic/lib/x64")
 
 $CORE_POSTBUILD = @()
 
 if ($IsWindows) {
     $CORE_POSTBUILD += {
-        cp "$PSScriptRoot/external/msquic/bin/x64/msquic.dll" "$PSScriptRoot/build/"
-        cp "$PSScriptRoot/external/msquic/bin/x64/msquic.pdb" "$PSScriptRoot/build/"
+        cp "$PSScriptRoot/deps/msquic/bin/x64/msquic.dll" "$PSScriptRoot/build/"
+        cp "$PSScriptRoot/deps/msquic/bin/x64/msquic.pdb" "$PSScriptRoot/build/"
     }
 }
 
@@ -309,7 +309,7 @@ else {
 
 $t1 = Get-Date
 
-$allC = ls -r "$PSScriptRoot/*.c" | ? { $_.FullName -notmatch "[/\\](old|test)[/\\]" }
+$allC = ls -r "$PSScriptRoot/*.c" | ? { $_.FullName -notmatch "[/\\](old|extra)[/\\]" }
 $appFiles  = @("$PSScriptRoot/a.c", "$PSScriptRoot/utilities/mp.c")
 $coreFiles = @("$PSScriptRoot/scheduler/fibers.s") + ($allC | ? { $_.FullName -ne (gi "$PSScriptRoot/a.c").FullName } | % FullName)
 

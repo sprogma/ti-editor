@@ -6,7 +6,7 @@
 #include <assert.h>
 
 #define STB_DS_IMPLEMENTATION
-#include "..\..\external\stb_ds.h"
+#include "..\..\deps\stb_ds.h"
 
 #ifdef _WIN32
     #define API __declspec(dllexport)
@@ -217,7 +217,7 @@ typedef struct {
 
 typedef struct {
     AddAnchorOpBase;
-    
+
     // useful cache
     const IOperation *base_iop;
     Operation base_op;
@@ -270,7 +270,7 @@ void add_anchor_resolve_pos(AddAnchorOp *self, Position *pos) {
 
 u64 add_anchor_decompose(void *ptr_data, const Range *range, RangeTask *items, u64 max_items) {
     AddAnchorOp *self = ptr_data;
-    
+
     Range new_range = *range;
     add_anchor_resolve_pos(self, &new_range.l);
     add_anchor_resolve_pos(self, &new_range.r);
@@ -323,7 +323,7 @@ void add_anchor_create(Operation *out, void *void_args, u64 args_size) {
     self->base_anchor = args->base_anchor;
     self->base_offset = args->base_offset;
     self->anchor = args->new_anchor;
-    
+
     self->base_op.type = 0;
     self->base_op.self = NULL;
     self->base_iop = NULL;
@@ -368,7 +368,7 @@ typedef struct {
 
 typedef struct {
     AddTextOpBase;
-    
+
     // useful cache
     const IOperation *base_iop;
     Operation base_op;
@@ -420,7 +420,7 @@ u64 add_text_decompose(void *ptr_data, const Range *range, RangeTask *items, u64
     if (l >= r) {
         return 0;
     }
-    
+
     u64 count = 0;
 
     // before
@@ -506,9 +506,9 @@ void add_text_deserialize(Operation *out, byte *data, u64 size) {
 
 void add_text_create(Operation *out, void *void_args, u64 args_size) {
     AddTextArgs *args = void_args;
-    
+
     u64 string_size = args_size - sizeof(AddTextArgs);
-    
+
     out->type = AddTextOpType;
     AddTextOp *self = malloc(sizeof(AddTextOp) + string_size);
     out->self = self;
@@ -569,7 +569,7 @@ static void get_data_impl(OperationId init_op_id, Range *init_rg, ReferenceSegme
         RangeTask tmp[8];
         RangeTask *result = tmp;
         u64 count = iop->decompose(op.self, &curr.rg, tmp, sizeof(tmp) / sizeof(*tmp));
-        
+
         if (count > 8) {
             RangeTask *big_tmp = malloc(sizeof(*big_tmp) * count);
             u64 new_count = iop->decompose(op.self, &curr.rg, big_tmp, count);
@@ -665,10 +665,10 @@ void get_text_unref(Stat **stats, u64 count) {
             if (stat->data[t].op != InvalidOperation) {
                 Operation op;
                 i64 res = get_operation(stat->data[t].op, &op);
-                
+
                 // if this was remote operation we couldn't get this segment
                 assert(res == GET_OPERATION_SUCCESS);
-                
+
                 const IOperation *iop = get_operation_type(op.type);
                 assert(iop);
                 iop->unref(op.self, &stat->data[t].seg, 1);
@@ -705,7 +705,7 @@ Stat *resolve_anchor_calc(void *void_args, u64 args_size) {
     Operation op;
     i64 res = fiber_get_operation(args->op, &op);
     assert(res == GET_OPERATION_SUCCESS);
-                    
+
     const  IOperation *iop = get_operation_type(op.type);
     assert(iop);
 
