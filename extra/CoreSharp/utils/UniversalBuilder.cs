@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
 namespace CoreApiWrapper;
 
-public sealed unsafe class UniversalBuilder : IDisposable
+public sealed class UniversalBuilder : IDisposable
 {
     private readonly List<byte> _buffer = new();
     private readonly List<UniversalBuilder> _children = new();
@@ -41,42 +42,48 @@ public sealed unsafe class UniversalBuilder : IDisposable
         }
     }
 
+    private UniversalBuilder AddPrimitive<T>(T value) where T : unmanaged
+    {
+        Align(Unsafe.SizeOf<T>());
+        Span<byte> bytes = stackalloc byte[Unsafe.SizeOf<T>()];
+        MemoryMarshal.Write(bytes, in value);
+        _buffer.AddRange(bytes);
+        return this;
+    }
+
     public UniversalBuilder AddU8(byte val) { _buffer.Add(val); return this; }
     public UniversalBuilder AddI8(sbyte val) { _buffer.Add((byte)val); return this; }
-    public UniversalBuilder AddI16(short val) { Align(2); AddBytes(BitConverter.GetBytes(val)); return this; }
-    public UniversalBuilder AddU16(ushort val) { Align(2); AddBytes(BitConverter.GetBytes(val)); return this; }
-    public UniversalBuilder AddI32(int val) { Align(4); AddBytes(BitConverter.GetBytes(val)); return this; }
-    public UniversalBuilder AddU32(uint val) { Align(4); AddBytes(BitConverter.GetBytes(val)); return this; }
-    public UniversalBuilder AddI64(long val) { Align(8); AddBytes(BitConverter.GetBytes(val)); return this; }
-    public UniversalBuilder AddU64(ulong val) { Align(8); AddBytes(BitConverter.GetBytes(val)); return this; }
-    public UniversalBuilder AddF32(float val) { Align(4); AddBytes(BitConverter.GetBytes(val)); return this; }
-    public UniversalBuilder AddF64(double val) { Align(8); AddBytes(BitConverter.GetBytes(val)); return this; }
-    
-    public UniversalBuilder AddOp(Operation val) { AddU64(val.Handle.Id); return this; }
+    public UniversalBuilder AddI16(short val) => AddPrimitive(val);
+    public UniversalBuilder AddU16(ushort val) => AddPrimitive(val);
+    public UniversalBuilder AddI32(int val) => AddPrimitive(val);
+    public UniversalBuilder AddU32(uint val) => AddPrimitive(val);
+    public UniversalBuilder AddI64(long val) => AddPrimitive(val);
+    public UniversalBuilder AddU64(ulong val) => AddPrimitive(val);
+    public UniversalBuilder AddF32(float val) => AddPrimitive(val);
+    public UniversalBuilder AddF64(double val) => AddPrimitive(val);
+
+    public UniversalBuilder AddOp(Operation val) => AddU64(val.Handle.Id);
 
     public UniversalBuilder AddPtr(UniversalBuilder? child)
     {
-        Align(IntPtr.Size);
-        if (child == null)
-        {
-            AddBytes(BitConverter.GetBytes((nuint)0));
-            return this;
-        }
+        if (child == null) return AddPrimitive((nuint)0);
 
         _children.Add(child);
-        AddBytes(BitConverter.GetBytes((nuint)child.Pointer));
-        return this;
+        return AddPrimitive((nuint)child.Pointer);
     }
 
     public UniversalBuilder AddBytes(ReadOnlySpan<byte> data)
     {
-        foreach (var b in data) _buffer.Add(b);
+        _buffer.AddRange(data);
         return this;
     }
 
     public UniversalBuilder AddInlineString(string str)
     {
-        AddBytes(Encoding.UTF8.GetBytes(str));
+        int maxByteCount = Encoding.UTF8.GetMaxByteCount(str.Length);
+        Span<byte> temp = maxByteCount <= 256 ? stackalloc byte[maxByteCount] : new byte[maxByteCount];
+        int written = Encoding.UTF8.GetBytes(str, temp);
+        _buffer.AddRange(temp[..written]);
         return this;
     }
 
@@ -101,6 +108,7 @@ public sealed unsafe class UniversalBuilder : IDisposable
         {
             NativeMemory.Free(_nativePtr);
             _nativePtr = null;
+            _allocatedSize = 0;
         }
     }
 
@@ -110,10 +118,7 @@ public sealed unsafe class UniversalBuilder : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    ~UniversalBuilder()
-    {
-        FreeNative();
-    }
+    ~UniversalBuilder() => FreeNative();
 }
 
 public sealed class RequestItem : IDisposable
@@ -129,5 +134,4 @@ public sealed class RequestItem : IDisposable
 
     public void Dispose() => Args.Dispose();
 }
-
 

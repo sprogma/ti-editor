@@ -1,4 +1,4 @@
-using System.Management.Automation;
+using System.Text;
 
 namespace CoreApiWrapper;
 
@@ -43,15 +43,6 @@ public readonly record struct Module(ulong Id)
     public ModuleInfo? Info() => CoreModules.GetModule(Id);
     
     public override string ToString() => $"Module<{Id}>";
-}
-
-public class Operation {
-    internal OperationHandle Handle;
-
-    internal Operation(OperationHandle handle) { Handle = handle; }
-
-    public ulong Id => Handle.Id;
-    public ulong TypeId => Handle.GetTypeId();
 }
 
 public abstract class Statistic : IDisposable

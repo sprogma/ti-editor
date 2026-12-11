@@ -3,116 +3,97 @@ using System.Text;
 
 namespace CoreApiWrapper;
 
-internal sealed class OperationRetryException : Exception
+public sealed class OperationRetryException : Exception
 {
     public ulong OperationId { get; }
-    public OperationRetryException(ulong opId) : base($"Operation {opId} is still downloading/loading (RETRY).") => OperationId = opId;
+    public OperationRetryException(ulong opId) : base($"Operation {opId} is still downloading (RETRY).") => OperationId = opId;
 }
 
-internal sealed class OperationNotFoundException : Exception
+public sealed class OperationNotFoundException : Exception
 {
     public ulong OperationId { get; }
     public OperationNotFoundException(ulong opId) : base($"Operation {opId} is invalid or not found (ERROR).") => OperationId = opId;
 }
 
-internal sealed unsafe class OperationHandle
+public sealed class Operation
 {
+    public const ulong InvalidTypeId = 0;
+
+    private ulong _typeId;
     public ulong Id { get; }
 
-    public OperationHandle(ulong id) => Id = id;
-
-    public static OperationHandle Create(ulong typeId, UniversalBuilder? args = null)
+    public Operation(ulong typeId, ulong id)
     {
-        void* ptr = args != null ? args.Pointer : null;
-        ulong size = args?.Size ?? 0;
-        ulong id = NativeMethods.create_operation(typeId, ptr, size);
-        return new OperationHandle(id);
+        if (typeId == InvalidTypeId)
+            throw new ArgumentException("TypeId cannot be InvalidOperationType (0).", nameof(typeId));
+
+        _typeId = typeId;
+        Id = id;
     }
 
-    public static void Deserialize(ulong typeId, ulong opId, byte[] data)
+    private Operation(ulong id) => Id = id;
+
+    public static Operation FromId(ulong typeId, ulong id) => new(typeId, id);
+
+    public static Operation FromId(ulong id) => new(id);
+
+    public static Operation StartNew(ulong typeId, UniversalBuilder? args = null)
+    {
+        ulong id = NativeMethods.create_operation(typeId, args?.Pointer, args?.Size ?? 0);
+        return new(typeId, id);
+    }
+
+    public static Operation FromBytes(ulong typeId, ulong opId, byte[] data)
     {
         fixed (byte* ptr = data)
         {
             NativeMethods.deserialize_operation(typeId, opId, ptr, (ulong)data.Length);
         }
+        return new(typeId, opId);
     }
 
-    public ulong GetTypeId(bool noLoad = false) 
+    public bool TryGetTypeId(out ulong typeId, bool noLoad = false)
     {
-        OperationNative localOp;
-        int res = noLoad
-            ? NativeMethods.get_operation_no_load(Id, &localOp)
-            : NativeMethods.get_operation(Id, &localOp);
+        ulong cached = Volatile.Read(ref _typeId);
+        if (cached != InvalidTypeId)
+        {
+            typeId = cached;
+            return true;
+        }
 
-        if (res == 1) throw new OperationRetryException(Id);
-        if (res != 0) throw new OperationNotFoundException(Id);
+        if (!TryGetNativeOp(out var op, noLoad))
+        {
+            typeId = InvalidTypeId;
+            return false;
+        }
 
-        return localOp.type;
+        typeId = op.type;
+        return true;
     }
 
-    private void Resolve(out OperationNative op, out IOperationNative* vtable, bool noLoad = false)
-    {
-        OperationNative localOp;
-        int res = noLoad
-            ? NativeMethods.get_operation_no_load(Id, &localOp)
-            : NativeMethods.get_operation(Id, &localOp);
-
-        if (res == 1) throw new OperationRetryException(Id);
-        if (res != 0) throw new OperationNotFoundException(Id);
-
-        var localVtable = NativeMethods.get_operation_type(localOp.type);
-        if (localVtable == null) throw new InvalidOperationException($"Unknown OperationTypeId {localOp.type}");
-
-        op = localOp;
-        vtable = localVtable;
-    }
+    public ulong GetTypeId(bool noLoad = false) =>
+        TryGetTypeId(out var typeId, noLoad)
+            ? typeId
+            : throw new OperationRetryException(Id);
 
     public ulong[] GetDeps()
     {
         Resolve(out var op, out var vtable);
-        if (vtable->get_deps == null) return Array.Empty<ulong>();
+        if (vtable->get_deps == null)
+            return Array.Empty<ulong>();
 
-        const ulong initialCap = 4;
-        ulong[] buffer = new ulong[initialCap];
-        ulong actual;
-
-        fixed (ulong* ptr = buffer)
-        {
-            actual = vtable->get_deps(op.self, ptr, initialCap);
-        }
-
-        if (actual <= initialCap) return buffer[..(int)actual];
-
-        buffer = new ulong[actual];
-        fixed (ulong* ptr = buffer)
-        {
-            actual = vtable->get_deps(op.self, ptr, actual);
-        }
-        return buffer[..(int)actual];
+        return BufferHelper.ReadArray<ulong>((ptr, cap) => vtable->get_deps(op.self, ptr, cap));
     }
 
     public byte[] Serialize()
     {
         Resolve(out var op, out var vtable);
-        if (vtable->serialize == null) return Array.Empty<byte>();
+        if (vtable->serialize == null)
+            return Array.Empty<byte>();
 
-        const ulong initialCap = 64;
-        byte[] buffer = new byte[initialCap];
-        ulong actual;
-
-        fixed (byte* ptr = buffer)
-        {
-            actual = vtable->serialize(op.self, ptr, initialCap);
-        }
-
-        if (actual <= initialCap) return buffer[..(int)actual];
-
-        buffer = new byte[actual];
-        fixed (byte* ptr = buffer)
-        {
-            actual = vtable->serialize(op.self, ptr, actual);
-        }
-        return buffer[..(int)actual];
+        return BufferHelper.ReadArray<byte>(
+            (ptr, cap) => unsafe(vtable->serialize(op.self, ptr, cap)),
+            initialCap: 64);
     }
 
     public void Destroy()
@@ -121,9 +102,49 @@ internal sealed unsafe class OperationHandle
         if (vtable->destroy != null)
             vtable->destroy(op.self);
     }
+
+    private bool TryGetNativeOp(out OperationNative op, bool noLoad)
+    {
+        OperationNative localOp;
+        int res = noLoad
+            ? NativeMethods.get_operation_no_load(Id, &localOp)
+            : NativeMethods.get_operation(Id, &localOp);
+
+        if (res == 1)
+        {
+            op = default;
+            return false;
+        }
+
+        if (res != 0)
+            throw new OperationNotFoundException(Id);
+
+        if (localOp.type != InvalidTypeId)
+            Volatile.Write(ref _typeId, localOp.type);
+
+        op = localOp;
+        return true;
+    }
+
+    private OperationNative GetNativeOp(bool noLoad) =>
+        TryGetNativeOp(out var op, noLoad)
+            ? op
+            : throw new OperationRetryException(Id);
+
+    private void Resolve(out OperationNative op, out IOperationNative* vtable, bool noLoad = false)
+    {
+        op = GetNativeOp(noLoad);
+
+        var localVtable = NativeMethods.get_operation_type(op.type);
+        if (localVtable == null)
+            throw new InvalidOperationException($"Unknown OperationTypeId {op.type}");
+
+        vtable = localVtable;
+    }
 }
 
-internal sealed unsafe class TaskHandle : IDisposable
+
+internal sealed class TaskHandle : IDisposable
 {
     private void* _statPtr;
     private bool _resultFetched;
@@ -142,11 +163,11 @@ internal sealed unsafe class TaskHandle : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         TaskState st;
-        NativeMethods.task_state(Id, &st);
+        unsafe { NativeMethods.task_state(Id, &st); }
         return st;
     }
 
-    public void Stop(ulong cancelCode = 0) => NativeMethods.network_stop(Id, cancelCode);
+    public void Stop(ulong cancelCode = 0) { unsafe { NativeMethods.network_stop(Id, cancelCode); } }
 
     public bool TryGetResult(out UniversalPtr result)
     {
@@ -159,7 +180,7 @@ internal sealed unsafe class TaskHandle : IDisposable
         }
 
         int isReady = 0;
-        void* ptr = NativeMethods.task_get_result(Id, &isReady);
+        void* ptr = unsafe(NativeMethods.task_get_result(Id, &isReady));
         if (isReady == 0)
         {
             result = default;
@@ -220,7 +241,7 @@ internal sealed unsafe class TaskHandle : IDisposable
     }
 }
 
-internal static unsafe class CoreNetwork
+internal static class CoreNetwork
 {
     public static ulong GetSelfNode() => NativeMethods.network_get_self();
 
@@ -321,7 +342,7 @@ internal static unsafe class CoreNetwork
     public static void Quit() => NativeMethods.network_quit();
 }
 
-internal sealed unsafe class CoreModules {
+public sealed class CoreModules {
     public static ulong[] ListModules()
     {
         const ulong initialCap = 8;
