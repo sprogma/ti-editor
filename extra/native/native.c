@@ -545,10 +545,13 @@ IOperation add_text_operation = {
 };
 
 
-
 STRUCT (ReqTask) {
     OperationId op_id;
-    Range rg;
+    union {
+        Range rg;
+        Segment seg;
+    };
+    OperationId parent_op;
 };
 
 static void get_data_impl(OperationId init_op_id, Range *init_rg, ReferenceSegment **res_arr) {
@@ -559,10 +562,18 @@ static void get_data_impl(OperationId init_op_id, Range *init_rg, ReferenceSegme
     while (arrlen(stack) > 0) {
         ReqTask curr = arrpop(stack);
 
+        if (curr.op_id == InvalidOperation) {
+            ReferenceSegment item = {
+                .op = curr.parent_op,
+                .seg = curr.seg,
+            };
+            arrput(*res_arr, item);
+            continue;
+        }
+
         Operation op;
         i32 res = fiber_get_operation(curr.op_id, &op);
         assert(res == GET_OPERATION_SUCCESS);
-
         const IOperation* iop = get_operation_type(op.type);
         assert(iop);
 
@@ -580,11 +591,12 @@ static void get_data_impl(OperationId init_op_id, Range *init_rg, ReferenceSegme
         for (u64 i = count; i > 0; --i) {
             u64 idx = i - 1;
             if (result[idx].op == InvalidOperation) {
-                ReferenceSegment item = {
-                    .op = curr.op_id,
+                ReqTask leaf = {
+                    .op_id = InvalidOperation,
+                    .parent_op = curr.op_id,
                     .seg = result[idx].seg,
                 };
-                arrput(*res_arr, item);
+                arrput(stack, leaf);
             } else {
                 ReqTask next = {
                     .op_id = result[idx].op,
@@ -601,6 +613,8 @@ static void get_data_impl(OperationId init_op_id, Range *init_rg, ReferenceSegme
 
     arrfree(stack);
 }
+
+
 
 STRUCT (GetTextArgs) {
     OperationId op;
@@ -661,6 +675,7 @@ Stat *get_text_deserialize(byte *data, u64 size) {
 void get_text_unref(Stat **stats, u64 count) {
     for (u64 i = 0; i < count; ++i) {
         GetTextStat *stat = stats[i];
+        assert(stat);
         for (u64 t = 0; t < stat->data_count; ++t) {
             if (stat->data[t].op != InvalidOperation) {
                 Operation op;
@@ -740,7 +755,7 @@ IStatistic resolve_anchor_stat = {
 API i64 load_module(Module *info) {
     info->id = 0xAB0BA;
     info->name = "aboba module I";
-    info->version = (Version){3, 0, 0, 0};
+    info->version = (Version){3, 0, 1, 0};
 
     add_operation_type(AbobaOpType, &aboba_operation);
     add_operation_type(TextOpType, &text_operation);

@@ -1,8 +1,9 @@
 using System.Management.Automation;
 using System.Text;
-using CoreApiWrapper;
+using CoreRepl;
+using CoreSharp.Wrappers;
 
-namespace CoreApiWrapper.Utilities;
+namespace CoreRepl.Cmdlets;
 
 [Cmdlet(VerbsCommunications.Receive, "Stat")]
 public class ReceiveStatCommand : PSCmdlet

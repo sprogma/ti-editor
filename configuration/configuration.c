@@ -11,7 +11,7 @@
 #include <loader.h>
 
 
-i64 init_systems(CoreConfig *cfg) {
+i32 init_systems(CoreConfig *cfg) {
     // simple init
     init_mp_subsystem();
 

@@ -1,15 +1,14 @@
-using System;
-using System.Collections.Generic;
+using CoreSharp.Wrappers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace CoreApiWrapper;
+namespace CoreSharp.Utils;
 
 public sealed class UniversalBuilder : IDisposable
 {
-    private readonly List<byte> _buffer = new();
-    private readonly List<UniversalBuilder> _children = new();
+    private readonly List<byte> _buffer = [];
+    private readonly List<UniversalBuilder> _children = [];
     private void* _nativePtr;
     private int _allocatedSize;
 
@@ -24,7 +23,10 @@ public sealed class UniversalBuilder : IDisposable
                 if (_nativePtr != null) NativeMemory.Free(_nativePtr);
                 _allocatedSize = _buffer.Count;
                 _nativePtr = NativeMemory.Alloc((nuint)_allocatedSize);
-                CollectionsMarshal.AsSpan(_buffer).CopyTo(new Span<byte>(_nativePtr, _allocatedSize));
+                unsafe
+                {
+                    CollectionsMarshal.AsSpan(_buffer).CopyTo(new Span<byte>(_nativePtr, _allocatedSize));
+                }
             }
             return _nativePtr;
         }
@@ -46,7 +48,10 @@ public sealed class UniversalBuilder : IDisposable
     {
         Align(Unsafe.SizeOf<T>());
         Span<byte> bytes = stackalloc byte[Unsafe.SizeOf<T>()];
-        MemoryMarshal.Write(bytes, in value);
+        unsafe
+        {
+            MemoryMarshal.Write(bytes, in value);
+        }
         _buffer.AddRange(bytes);
         return this;
     }
@@ -62,7 +67,7 @@ public sealed class UniversalBuilder : IDisposable
     public UniversalBuilder AddF32(float val) => AddPrimitive(val);
     public UniversalBuilder AddF64(double val) => AddPrimitive(val);
 
-    public UniversalBuilder AddOp(Operation val) => AddU64(val.Handle.Id);
+    public UniversalBuilder AddOp(Operation val) => AddU64(val.Id);
 
     public UniversalBuilder AddPtr(UniversalBuilder? child)
     {

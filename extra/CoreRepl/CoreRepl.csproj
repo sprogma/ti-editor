@@ -10,6 +10,12 @@
   <ItemGroup>
     <PackageReference Include="System.Management.Automation" Version="7.7.*" PrivateAssets="all" ExcludeAssets="runtime" />
   </ItemGroup>
+  
+  <ItemGroup>
+    <ProjectReference Include="..\CoreRepl.Generators\CoreRepl.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\CoreSharp.Common\CoreSharp.Common.csproj" />
+  </ItemGroup>
+
 
   <ItemGroup>
     <None Update="**\*.ps*1">

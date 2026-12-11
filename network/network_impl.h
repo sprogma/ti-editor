@@ -40,6 +40,7 @@ STRUCT (Peer) {
 
     peer_addr_t addr;
     bool is_incoming;
+    bool is_handshake_pending;
     _Atomic i32 is_connected;
     _Atomic i32 refcount;
 
@@ -52,7 +53,6 @@ STRUCT (Channel) {
     Peer *peer;
     HQUIC stream;
     bool is_framed; // add 4 byte size header ?
-    bool is_handshake_pending;
     _Atomic i32 is_closed;
     _Atomic i32 refcount;
 

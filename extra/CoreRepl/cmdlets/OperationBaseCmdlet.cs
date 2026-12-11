@@ -1,6 +1,8 @@
 using System.Management.Automation;
+using CoreRepl;
+using CoreSharp.Wrappers;
 
-namespace CoreApiWrapper;
+namespace CoreRepl.Cmdlets;
 
 public abstract class RootOperationBaseCmdlet : PSCmdlet {
 }

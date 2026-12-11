@@ -1,8 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
-namespace CoreApiWrapper;
-
+namespace CoreSharp.Native;
 
 public enum TaskStateType : int
 {
@@ -20,29 +19,29 @@ public enum PeerAddrType : int
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct OperationNative
+internal struct OperationNative
 {
-    public ulong type;
-    public unsafe void* self;
+    internal ulong type;
+    internal unsafe void* self;
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct IOperationNative
+internal struct IOperationNative
 {
-    public ulong module;
-    public unsafe void* resolve_anchor;
-    public unsafe void* decompose;
-    public unsafe void* unref;
-    public unsafe delegate* unmanaged<void*, ulong*, ulong, ulong> get_deps;
-    public unsafe delegate* unmanaged<void*, byte*, ulong, ulong> serialize;
-    public unsafe void* deserialize;
-    public unsafe delegate* unmanaged<OperationNative*, void*, ulong, void> create;
-    public unsafe delegate* unmanaged<void*, void> destroy;
-    public unsafe void* global_state;
+    internal ulong module;
+    internal unsafe void* resolve_anchor;
+    internal unsafe void* decompose;
+    internal unsafe void* unref;
+    internal unsafe delegate* unmanaged<void*, ulong*, ulong, ulong> get_deps;
+    internal unsafe delegate* unmanaged<void*, byte*, ulong, ulong> serialize;
+    internal unsafe void* deserialize;
+    internal unsafe delegate* unmanaged<OperationNative*, void*, ulong, void> create;
+    internal unsafe delegate* unmanaged<void*, void> destroy;
+    internal unsafe void* global_state;
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct IStatisticNative
+internal struct IStatisticNative
 {
     public ulong module;
     public unsafe void* calc;
@@ -53,18 +52,18 @@ public struct IStatisticNative
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct NativeTaskId
+internal struct NativeTaskId
 {
     public ulong node;
     public ulong id;
 
-    public bool IsValid => node != ulong.MaxValue || id != ulong.MaxValue;
+    public readonly bool IsValid => node != ulong.MaxValue || id != ulong.MaxValue;
     public static NativeTaskId Invalid => new() { node = ulong.MaxValue, id = ulong.MaxValue };
-    public override string ToString() => IsValid ? $"Task({node}:{id})" : "Task(Invalid)";
+    public override readonly string ToString() => IsValid ? $"Task({node}:{id})" : "Task(Invalid)";
 }
 
 [StructLayout(LayoutKind.Explicit)]
-public struct RequestInfoNative
+internal struct RequestInfoNative
 {
     [FieldOffset(0)] public safe ulong request_type;
     [FieldOffset(8)] public safe ulong args_size;
@@ -73,7 +72,7 @@ public struct RequestInfoNative
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct TaskState
+internal struct TaskState
 {
     public TaskStateType state;
     public long priority;
@@ -83,7 +82,7 @@ public struct TaskState
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct NetworkStat
+internal struct NetworkStat
 {
     public double idle_power;
     public long ping;
@@ -93,13 +92,13 @@ public struct NetworkStat
 }
 
 [InlineArray(64)]
-public struct ByteBuffer64
+internal struct ByteBuffer64
 {
     private byte _element0;
 }
 
 [StructLayout(LayoutKind.Explicit, Size = 96)]
-public struct PeerAddrNative
+internal struct PeerAddrNative
 {
     [FieldOffset(0)] public safe PeerAddrType type;
 
@@ -113,18 +112,18 @@ public struct PeerAddrNative
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct NativeVersion
+internal struct NativeVersion
 {
     public int Major;
     public int Minor;
     public int Build;
     public int Revision;
 
-    public Version ToVersion() => new(Major, Minor, Build, Revision);
+    public readonly Version ToVersion() => new(Major, Minor, Build, Revision);
 }
 
 [StructLayout(LayoutKind.Sequential)]
-public struct ModuleNative
+internal struct ModuleNative
 {
     public ulong id;
     public unsafe byte* name;

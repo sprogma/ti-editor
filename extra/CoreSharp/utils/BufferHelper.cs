@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace CoreApiWrapper;
+namespace CoreSharp.Utils;
 
 public static class BufferHelper
 {
@@ -20,7 +20,7 @@ public static class BufferHelper
         }
 
         if (actual == 0)
-            return Array.Empty<T>();
+            return [];
 
         if (actual <= initialCap)
             return actual == initialCap ? buffer : buffer[..checked((int)actual)];

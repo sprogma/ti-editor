@@ -154,6 +154,7 @@ CORE_API void deserialize_operation(OperationTypeId type, OperationId op_id, byt
 // ---- requests ----------------------------------------------------------------
 
 typedef u64 NetworkNode;
+#define InvalidNetworkNode (0ull)
 
 STRUCT (TaskId) {
     NetworkNode node;
@@ -232,7 +233,7 @@ typedef struct {
     };
 } peer_addr_t;
 
-CORE_API i64 network_open_connection(const peer_addr_t *addr);
+CORE_API i32 network_open_connection(const peer_addr_t *addr);
 
 CORE_API void network_quit(); // disconnect from all
 
@@ -273,7 +274,7 @@ CORE_API void config_add_int(CoreConfig *cfg, const char *key, i64 val);
 CORE_API void config_add_float(CoreConfig *cfg, const char *key, double val);
 CORE_API void config_add_str(CoreConfig *cfg, const char *key, const char *val);
 
-CORE_API i64 init_systems(CoreConfig *cfg);
+CORE_API i32 init_systems(CoreConfig *cfg);
 
 #ifdef __cplusplus
 }

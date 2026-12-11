@@ -1,7 +1,6 @@
-if (-not ('CoreApiWrapper.Config' -as [type])) {
+if (-not ('CoreSharp.Common.ModuleRegistry' -as [type])) {
     throw "Direct import of .psm1 is not working. Import manifest file: Import-Module '$PSScriptRoot\CoreRepl.psd1'"
 }
-
 
 $scripts = Get-ChildItem -Path "$PSScriptRoot" -Filter '*.ps1' -Recurse -ErrorAction SilentlyContinue
 $modules = Get-ChildItem -Path "$PSScriptRoot/../modules" -Filter '*.ps1' -Recurse -ErrorAction SilentlyContinue

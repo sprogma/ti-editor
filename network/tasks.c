@@ -38,12 +38,18 @@ Peer *get_peer(NetworkNode id) {
 }
 
 static void register_peer(Peer *peer) {
+    assert(peer);
+    assert(peer->id != InvalidNetworkNode);
+    
     rwl_write(&ctx.peers_lock);
     hmput(ctx.peers, peer->id, peer);
     rwl_unwrite(&ctx.peers_lock);
 }
 
 static void unregister_peer(Peer *peer) {
+    assert(peer);
+    assert(peer->id != InvalidNetworkNode);
+    
     rwl_write(&ctx.peers_lock);
     hmdel(ctx.peers, peer->id);
     rwl_unwrite(&ctx.peers_lock);
@@ -90,7 +96,7 @@ static QUIC_STATUS QUIC_API connection_callback(HQUIC connection, void *context,
                 }
                 atomic_store_explicit(&peer->ctrl_stream, ch, memory_order_release);
 
-                ch->is_handshake_pending = true;
+                ch->peer->is_handshake_pending = true;
                 channel_send(ch, (const byte *)&ctx.self_id, sizeof(ctx.self_id), false);
             }
             break;
@@ -117,7 +123,7 @@ static QUIC_STATUS QUIC_API connection_callback(HQUIC connection, void *context,
                 if (atomic_compare_exchange_strong(&peer->ctrl_stream, &expected, ch)) {
                     ref_channel(ch);
 
-                    ch->is_handshake_pending = true;
+                    ch->peer->is_handshake_pending = true;
                     channel_send(ch, (const byte *)&ctx.self_id, sizeof(ctx.self_id), false);
                 }
             }
@@ -158,7 +164,7 @@ static QUIC_STATUS QUIC_API connection_callback(HQUIC connection, void *context,
 static void init_peer(Peer *peer) {
     atomic_init(&peer->refcount, 1);
     atomic_init(&peer->is_connected, false);
-    random_bytes(&peer->id, sizeof(peer->id));
+    do { random_bytes(&peer->id, sizeof(peer->id)); } while (peer->id == InvalidNetworkNode);
     peer->stat.idle_power = 1.0;
     peer->stat.free_ram = -1;
     peer->stat.free_disk = -1;
@@ -269,7 +275,7 @@ i32 init_network_subsystem(CoreConfig *cfg) {
     rwl_init(&ctx.task_lock);
 
     // TODO: use some device-based id?
-    random_bytes(&ctx.self_id, sizeof(ctx.self_id));
+    do { random_bytes(&ctx.self_id, sizeof(ctx.self_id)); } while (ctx.self_id == InvalidNetworkNode);
 
     if (QUIC_FAILED(status = MsQuicOpen2(&ctx.api))) {
         printf("[Net] Error MsQuicOpen2: 0x%lx\n", (unsigned long)status);
@@ -423,8 +429,8 @@ Peer *open_connection(const peer_addr_t *addr) {
     return peer;
 }
 
-i64 network_open_connection(const peer_addr_t *addr) {
-    return open_connection(addr) == NULL;
+i32 network_open_connection(const peer_addr_t *addr) {
+    return open_connection(addr) != NULL;
 }
 
 static void process_incoming_bytes(Channel *ch, const byte *data, u32 len) {
@@ -461,13 +467,14 @@ static void process_incoming_bytes(Channel *ch, const byte *data, u32 len) {
 
         const byte *payload = ch->rx_buf + ch->rx_offset + sizeof(u32);
 
-        if (ch->is_handshake_pending) {
+        if (ch->peer->is_handshake_pending) {
             assert(msg_len == sizeof(ch->peer->id));
 
             u64 old_id = ch->peer->id;
             memcpy(&ch->peer->id, payload, sizeof(ch->peer->id));
+            assert(ch->peer->id != InvalidNetworkNode);
             log("Peer %lld get id -> %lld\n", old_id, ch->peer->id);
-            ch->is_handshake_pending = false;
+            ch->peer->is_handshake_pending = false;
             register_peer(ch->peer);
         } else if (ctx.on_message) {
             ctx.on_message(ch, payload, msg_len);

@@ -1,4 +1,5 @@
-using namespace CoreApiWrapper
+using namespace CoreSharp.Wrappers
+using namespace CoreSharp.Common
 
 function Start-Repl {
     param(
@@ -68,8 +69,8 @@ function Start-Repl {
     }
 
     # check for wrappers
-    $supported = [ModuleWrappersRegistry]::SupportedModules
-    $mods = [Module]::List() | % Info
+    $supported = [ModuleRegistry]::ModuleWrappers
+    $mods = [CoreModule]::List() | % Info
     foreach ($mod in $mods) {
         Write-Host "Using Module [$($mod.Id)] $CRy$($mod.Name)$CRz version $($mod.Version) ${CRd}from $($mod.LoadedPath)$CRz"
     }

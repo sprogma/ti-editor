@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace CoreApiWrapper;
+namespace CoreSharp.Native;
 
 internal static partial class NativeMethods
 {
@@ -52,7 +52,7 @@ internal static partial class NativeMethods
     public static safe partial void network_stop(NativeTaskId id, ulong cancel_code);
 
     [LibraryImport(LibName)]
-    public static unsafe partial long network_open_connection(PeerAddrNative* addr);
+    public static unsafe partial int network_open_connection(PeerAddrNative* addr);
 
     [LibraryImport(LibName)]
     public static safe partial void network_quit();
@@ -76,6 +76,6 @@ internal static partial class NativeMethods
     public static unsafe partial void config_add_str(nint cfg, string key, string val);
 
     [LibraryImport(LibName)]
-    public static unsafe partial long init_systems(nint cfg);
+    public static unsafe partial int init_systems(nint cfg);
 }
 
