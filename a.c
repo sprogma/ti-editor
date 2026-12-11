@@ -40,7 +40,7 @@ void unref_stat(StatisticId stat_id, Stat *res) {
 int main(int argc, char **argv) {
     // init subsystems
     CoreConfig *cfg = config_start();
-    config_add_str(cfg, "module.path", "./test/native/native.dll");
+    config_add_str(cfg, "module.path", "./extra/native/native.dll");
     config_add_int(cfg, "net.idle_timeout_ms", 60000);
     int port = -1;
     if (argc == 2) {
