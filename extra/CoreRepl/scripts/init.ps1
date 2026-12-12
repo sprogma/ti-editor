@@ -3,7 +3,9 @@ using namespace CoreSharp.Common
 
 function Start-Repl {
     param(
-        [scriptblock]$Configuration
+        [scriptblock]$Configuration,
+        [ValidateSet('Unrestricted', 'Partial', 'Strict', 'Spartan')]
+        [string]$DslMode = $null
     )
     $CRc = $PSStyle.Foreground.BrightCyan
     $CRr = $PSStyle.Foreground.BrightRed
@@ -84,6 +86,10 @@ function Start-Repl {
             Write-Host "${CRr}Warning:${CRz} Module [$($mod.Id)] has no available CoreRepl wrappers."
         }
     }
+
+    $info = @{}
+    if ($DslMode -ne $null) { $info.DslMode = $DslMode }
+    Apply-Constraints @info
     
     Write-Host "System configuration succeeded" -Fore green
 }
