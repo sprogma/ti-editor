@@ -117,6 +117,9 @@ function Apply-Constraints {
             'Out-Null'
             'Clear-Host'
             'Write-Host'
+            'Split-Path'
+            'Resolve-Path'
+            'Test-Path'
             'Write-Output'
             'Get-Variable'
             'Remove-Variable'
@@ -130,14 +133,21 @@ function Apply-Constraints {
             'Wait-Job'
             'Receive-Job'
             'Remove-Job'
+            'Get-Date'
+            'Get-Random'
+            'Measure-Command'
+            'mkdir'
             'l' # common alias for ls, may be realizated as function
         )
         'Spartan' = @(
             'Get-Command'
             'Get-Help'
-            'Get-Random'
             'Write-Host'
             'Write-Output'
+            'Get-Date'
+            'Get-Random'
+            'Measure-Command'
+            'mkdir'
             'l' # common alias for ls, may be realizated as function
         )
     }[$DslMode]
