@@ -1,0 +1,70 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<OutputType>WinExe</OutputType>
+		<TargetFramework>net11.0</TargetFramework>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="ppy.SDL3-CS" Version="2026.1002.1" />
+		<PackageReference Include="ppy.SDL3_image-CS" Version="2026.1002.1" />
+		<PackageReference Include="ppy.SDL3_mixer-CS" Version="2026.1002.1" />
+		<PackageReference Include="ppy.SDL3_ttf-CS" Version="2026.1002.1" />
+	</ItemGroup>
+
+	<!-- Shaders -->
+
+	<ItemGroup>
+		<HlslShader Include="**\*.vert.hlsl" Profile="vs_6_0" />
+		<HlslShader Include="**\*.frag.hlsl" Profile="ps_6_0" />
+		<HlslShader Include="**\*.comp.hlsl" Profile="cs_6_0" />
+	</ItemGroup>
+
+	<!-- SPIR-V -->
+	<Target Name="CompileShadersSpv" BeforeTargets="BeforeBuild"
+			Condition="'@(HlslShader)' != ''"
+			Inputs="@(HlslShader)"
+			Outputs="@(HlslShader->'$(IntermediateOutputPath)%(RelativeDir)%(Filename).spv')">
+		<MakeDir Directories="$(IntermediateOutputPath)%(HlslShader.RelativeDir)" />
+		<Exec Command="dxc -spirv -T %(HlslShader.Profile) -E main &quot;%(HlslShader.FullPath)&quot; -Fo &quot;$(IntermediateOutputPath)%(HlslShader.RelativeDir)%(HlslShader.Filename).spv&quot;" />
+	</Target>
+
+	<!-- DXIL -->
+	<Target Name="CompileShadersDxil" BeforeTargets="BeforeBuild"
+			Condition="'$(OS)' == 'Windows_NT' and '@(HlslShader)' != ''"
+			Inputs="@(HlslShader)"
+			Outputs="@(HlslShader->'$(IntermediateOutputPath)%(RelativeDir)%(Filename).dxil')">
+		<MakeDir Directories="$(IntermediateOutputPath)%(HlslShader.RelativeDir)" />
+		<Exec Command="dxc -T %(HlslShader.Profile) -E main &quot;%(HlslShader.FullPath)&quot; -Fo &quot;$(IntermediateOutputPath)%(HlslShader.RelativeDir)%(HlslShader.Filename).dxil&quot;" />
+	</Target>
+
+	<!-- copy to destination -->
+	<Target Name="CopyCompiledShaders" AfterTargets="CompileShadersSpv;CompileShadersDxil"
+			Condition="'@(HlslShader)' != ''">
+		<ItemGroup>
+			<CompiledShaders Include="$(IntermediateOutputPath)**\*.spv;$(IntermediateOutputPath)**\*.dxil" />
+		</ItemGroup>
+		<Copy SourceFiles="@(CompiledShaders)"
+			  DestinationFiles="@(CompiledShaders->'$(OutputPath)%(RecursiveDir)%(Filename)%(Extension)')"
+			  SkipUnchangedFiles="true" />
+	</Target>
+
+	<!-- assets -->
+	<ItemGroup>
+		<None Include="Assets\**\*">
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</None>
+	</ItemGroup>
+
+	<!-- fast up to date check -->
+	<ItemGroup>
+		<UpToDateCheckInput Include="@(HlslShader)" />
+		<!-- <UpToDateCheckInput Include="**\*.hlsli" /> -->
+		<UpToDateCheckOutput Include="@(HlslShader->'$(OutputPath)%(RelativeDir)%(Filename).spv')" />
+		<UpToDateCheckOutput Include="@(HlslShader->'$(OutputPath)%(RelativeDir)%(Filename).dxil')" Condition="'$(OS)' == 'Windows_NT'" />
+	</ItemGroup>
+
+</Project>

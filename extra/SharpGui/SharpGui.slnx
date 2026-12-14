@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="SharpGui.Abstractions/SharpGui.Abstractions.csproj" />
+  <Project Path="SharpGui/SharpGui.csproj" />
+</Solution>
